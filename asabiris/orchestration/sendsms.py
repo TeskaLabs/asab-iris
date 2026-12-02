@@ -17,7 +17,7 @@ class SendSMSOrchestrator(object):
 		# Output service
 		self.SMSOutput = app.get_service("SMSOutputService")
 
-	async def send_sms(self, sms_dict):
+	async def send(self, sms_dict):
 		"""
 		Sends an SMS message using the `SMSOutput` object.
 

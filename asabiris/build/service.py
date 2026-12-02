@@ -12,16 +12,24 @@ from .builders.push import NotificationBuilderPush
 from .builders.msteams import NotificationBuilderMSTeams
 from .builders.mattermost import NotificationBuilderMattermost
 
+from ..channels import (
+	CHANNEL_EMAIL,
+	CHANNEL_MATTERMOST,
+	CHANNEL_MSTEAMS,
+	CHANNEL_PUSH,
+	CHANNEL_SLACK,
+	CHANNEL_SMS
+)
 from ..utils import read_yaml
 from ..errors import ASABIrisError, ErrorCode
 
 
-DESTINATION_EMAIL = "email"
-DESTINATION_SLACK = "slack"
-DESTINATION_SMS = "sms"
-DESTINATION_PUSH = "push"
-DESTINATION_MSTEAMS = "msteams"
-DESTINATION_MATTERMOST = "mattermost"
+DESTINATION_EMAIL = CHANNEL_EMAIL
+DESTINATION_MATTERMOST = CHANNEL_MATTERMOST
+DESTINATION_MSTEAMS = CHANNEL_MSTEAMS
+DESTINATION_PUSH = CHANNEL_PUSH
+DESTINATION_SLACK = CHANNEL_SLACK
+DESTINATION_SMS = CHANNEL_SMS
 DESTINATION_USER = "user"
 DESTINATION_GROUP = "group"
 
@@ -42,9 +50,9 @@ BUILDERS = {
 }
 
 
-class NotificationBuildingService(asab.Service):
+class NotificationBuildService(asab.Service):
 
-	def __init__(self, app, service_name="NotificationBuildingService"):
+	def __init__(self, app, service_name="NotificationBuildService"):
 		super().__init__(app, service_name)
 		self.SeacatAuthUrl = asab.Config.get("seacat_auth", "url", fallback=None)
 
@@ -107,7 +115,7 @@ class NotificationBuildingService(asab.Service):
 			return notifications
 
 		# New format: one unified generic message as a simple json map
-		msg_destination = msg.pop("destination")
+		msg_destination = msg.pop("destination", None)
 		if msg_destination is None or not isinstance(msg_destination, list):
 			L.warning("Missing destination data in message or wrong format")
 			return notifications

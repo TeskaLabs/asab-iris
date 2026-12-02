@@ -2,10 +2,7 @@ import datetime
 import logging
 import mimetypes
 
-import fastjsonschema
-
 from ..errors import ASABIrisError, ErrorCode
-from ..schemas import slack_schema
 
 #
 
@@ -15,9 +12,6 @@ L = logging.getLogger(__name__)
 
 
 class SendSlackOrchestrator(object):
-
-	ValidationSchemaSlack = fastjsonschema.compile(slack_schema)
-
 
 	def __init__(self, app):
 		# formatters
@@ -29,16 +23,7 @@ class SendSlackOrchestrator(object):
 		self.SlackOutputService = app.get_service("SlackOutputService")
 
 
-	async def send_to_slack(self, msg):
-		try:
-			SendSlackOrchestrator.ValidationSchemaSlack(msg)
-		except fastjsonschema.exceptions.JsonSchemaException as e:
-			L.warning(
-				"Slack notification request failed schema validation; fix the request payload structure.",
-				struct_data={"validation_error": str(e)},
-			)
-			return
-
+	async def send(self, msg):
 		body = msg['body']
 		template = body["template"]
 		channel = body.get("channel", None)

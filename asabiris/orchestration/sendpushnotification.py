@@ -15,7 +15,7 @@ class SendPushOrchestrator(object):
 		self.JinjaService = app.get_service("JinjaService")
 		self.PushOutput = app.get_service("PushOutputService")
 
-	async def send_push(self, push_dict):
+	async def send(self, push_dict):
 		"""
 		Expected structure:
 		{
@@ -124,5 +124,8 @@ class SendPushOrchestrator(object):
 				ErrorCode.SERVER_ERROR,
 				tech_message="Unhandled error in push orchestrator: {}".format(e),
 				error_i18n_key="Push notification failed.",
-				error_dict={"error_message": "{}".format(e)}
+				error_dict={
+					"error_message": "{}".format(e),
+					"topic": push_dict.get("topic"),
+				}
 			)

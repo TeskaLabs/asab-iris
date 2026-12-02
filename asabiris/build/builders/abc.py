@@ -5,7 +5,7 @@ class NotificationBuilderABC:
 		self.NotificationType = dest_type
 		self.DestinationValue = dest_value
 		self.MessageBody = msg_body
-		self.MessageTemplate = msg_template
+		self.MessageTemplate = msg_template or {}
 		# Some default file in Library with the same name for all notification types?
 		self.DefaultTemplate = "Default"
 

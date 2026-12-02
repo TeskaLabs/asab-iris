@@ -1,16 +1,11 @@
 import logging
-import fastjsonschema
 
-from ..schemas import teams_schema
 from ..errors import ASABIrisError, ErrorCode
 
 L = logging.getLogger(__name__)
 
 
 class SendMSTeamsOrchestrator(object):
-
-	ValidationSchemaMSTeams = fastjsonschema.compile(teams_schema)
-
 	"""
 	A class for sending messages to MS Teams.
 
@@ -27,7 +22,7 @@ class SendMSTeamsOrchestrator(object):
 		self.MSTeamsOutputService = app.get_service("MSTeamsOutputService")
 
 
-	async def send_to_msteams(self, msg):
+	async def send(self, msg):
 		"""
 		Sends a message to MS Teams.
 
@@ -40,15 +35,6 @@ class SendMSTeamsOrchestrator(object):
 		Returns:
 			None
 		"""
-		try:
-			SendMSTeamsOrchestrator.ValidationSchemaMSTeams(msg)
-		except fastjsonschema.exceptions.JsonSchemaException as e:
-			L.warning(
-				"Microsoft Teams notification request failed schema validation; fix the request payload structure.",
-				struct_data={"validation_error": str(e)},
-			)
-			return
-
 		body = msg['body']
 		template = body["template"]
 

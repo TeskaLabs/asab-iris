@@ -32,12 +32,28 @@ from .orchestration.sendmattermost import SendMattermostOrchestrator
 from .orchestration.sendslack import SendSlackOrchestrator
 
 # builder
-from .building import NotificationBuildingService
+from .build import NotificationBuildService
+
+# dicpatcher
+from .dispatch import NotificationDispatchService
 
 from .handlers.webhandler import WebHandler
+from .channels import (
+	CHANNEL_EMAIL,
+	CHANNEL_MATTERMOST,
+	CHANNEL_MSTEAMS,
+	CHANNEL_PUSH,
+	CHANNEL_SLACK,
+	CHANNEL_SMS
+)
 
+
+#
 
 L = logging.getLogger(__name__)
+
+#
+
 
 
 asab.Config.add_defaults({
@@ -49,6 +65,7 @@ asab.Config.add_defaults({
 		"url": "http://seacat-auth.service_id.asab"
 	},
 })
+
 
 
 class ASABIRISApplication(asab.Application):
@@ -211,6 +228,9 @@ class ASABIRISApplication(asab.Application):
 
 		self.WebHandler = WebHandler(self)
 
+		self.NotificationBuildService = NotificationBuildService(self)
+		self.NotificationDispatchService = NotificationDispatchService(self)
+
 		self.TenantService = asab.web.tenant.TenantService(self, strict=False)
 
 		# AuthService is required by asab.web.authz.required decorator
@@ -218,26 +238,26 @@ class ASABIRISApplication(asab.Application):
 		# WebContainer has authorization middleware installed already
 		self.AuthService = asab.web.auth.AuthService(self)
 
+
 		# Apache Kafka API is conditional
 		if "kafka" in asab.Config.sections():
 			from .handlers.kafkahandler import KafkaHandler
 			self.KafkaHandler = KafkaHandler(self)
 
-		self.NotificationBuildingService = NotificationBuildingService(self)
 		self.DiscoveryService = self.get_service("asab.DiscoveryService")
 
 	def enabled_orchestrators(self):
 		if self.SendEmailOrchestrator is not None:
-			yield "email"
+			yield CHANNEL_EMAIL
 		if self.SendSlackOrchestrator is not None:
-			yield "slack"
+			yield CHANNEL_SLACK
 		if self.SendMattermostOrchestrator is not None:
-			yield "mattermost"
+			yield CHANNEL_MATTERMOST
 		if self.SendMSTeamsOrchestrator is not None:
-			yield "msteams"
+			yield CHANNEL_MSTEAMS
 		if self.SendSMSOrchestrator is not None:
-			yield "sms"
+			yield CHANNEL_SMS
 		if self.RenderReportOrchestrator is not None:
 			yield "render-report"
 		if self.SendPushOrchestrator is not None:
-			yield "push"
+			yield CHANNEL_PUSH

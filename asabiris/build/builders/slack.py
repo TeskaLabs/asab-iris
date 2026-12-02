@@ -40,8 +40,8 @@ class NotificationBuilderSlack(NotificationBuilderABC):
 		template_path = self.build_template_path(self.DefaultTemplatesFolder)
 		slack_notification = {
 			"type": self.NotificationType,
-			"channel": self.set_destination(),
 			"body": {
+				"channel": self.set_destination(),
 				"template": template_path,
 				"params": self.MessageBody
 			}
