@@ -174,7 +174,9 @@ class KafkaHandler(asab.Service):
 			for built in msgs:
 				msg_type = built.pop("type", None)
 				try:
-					await self.NotificationDispatchService.send(tenant, msg_type, built)
+					await self.NotificationDispatchService.send_notification(
+						tenant, msg_type, built
+					)
 				except ASABIrisError as e:
 					# Provider/destination broken; no point in sending error notification
 					if e.ErrorCode in LOG_ONLY_ERROR_CODES:

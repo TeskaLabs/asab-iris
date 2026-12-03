@@ -1,5 +1,4 @@
 import datetime
-import fastjsonschema
 import logging
 
 import asab
@@ -21,13 +20,6 @@ L = logging.getLogger(__name__)
 
 #
 
-from asabiris.schemas.emailschema import email_schema
-from asabiris.schemas.mattermostschema import mattermost_schema
-from asabiris.schemas.slackschema import slack_schema
-from asabiris.schemas.teamsschema import teams_schema
-from asabiris.schemas.smsschema import sms_schema
-from asabiris.schemas.pushschema import push_schema
-
 
 ERROR_TEMPLATE_PREFIXES = {
 	CHANNEL_EMAIL: "/Templates/Email/",
@@ -47,9 +39,7 @@ class NotificationDispatchService(asab.Service):
 		One shared send path for typed messages
 		Incoming data dispatch layer:
 			- type >> orchestrator mapping
-			- “orchestrator configured?”
-			- schema validation (once)
-			- invoke send
+			- orchestrator configured >> invoke send
 		"""
 		self.OrchestratorResolver = {
 			CHANNEL_EMAIL: self.App.SendEmailOrchestrator,
@@ -60,22 +50,9 @@ class NotificationDispatchService(asab.Service):
 			CHANNEL_SMS: self.App.SendSMSOrchestrator,
 		}
 
-		self.ValidationSchemaResolver = {
-			CHANNEL_EMAIL: fastjsonschema.compile(email_schema),
-			CHANNEL_MATTERMOST: fastjsonschema.compile(mattermost_schema),
-			CHANNEL_MSTEAMS: fastjsonschema.compile(teams_schema),
-			CHANNEL_PUSH: fastjsonschema.compile(push_schema),
-			CHANNEL_SLACK: fastjsonschema.compile(slack_schema),
-			CHANNEL_SMS: fastjsonschema.compile(sms_schema),
-		}
-
 		self.ErrorTemplates = _load_error_templates_from_config()
 
-	async def send(self, tenant, msg_type, msg):
-		# 1) type → orchestrator
-		# 2) configured? else raise
-		# 3) schema validate once (raise on failure)
-		# 4) invoke send
+	async def send_notification(self, tenant, msg_type, msg):
 		try:
 			orchestrator = self.OrchestratorResolver[msg_type]
 		except KeyError:
@@ -94,21 +71,6 @@ class NotificationDispatchService(asab.Service):
 				error_dict={"message_type": msg_type, "tenant": tenant},
 			)
 
-		await self.handle(orchestrator, msg_type, msg)
-
-
-	async def handle(self, orchestrator, msg_type, msg):
-		try:
-			validator = self.ValidationSchemaResolver[msg_type]
-			validator(msg)
-		except fastjsonschema.exceptions.JsonSchemaException as e:
-			raise ASABIrisError(
-				ErrorCode.INVALID_FORMAT,
-				tech_message="Notification schema validation failed for type '{}': {}".format(msg_type, e),
-				error_i18n_key="Invalid input: {{error_message}}.",
-				error_dict={"message_type": msg_type, "error_message": str(e)},
-			)
-
 		# Render the template & call the relevant Service
 		await orchestrator.send(msg)
 
@@ -118,7 +80,7 @@ class NotificationDispatchService(asab.Service):
 		No hardcoded bodies. Use orchestrators + Jinja templates from [error_templates].
 		- service_type: 'email' | 'mattermost' | 'slack' | 'msteams' | 'sms' | 'push'
 		- msg: optional dict carrying routing (to/cc/bcc/from/tenant/attachments/topic)
-		
+
 		Flow:
 		1. params = exception params
 		2. template = [error_templates].{channel}

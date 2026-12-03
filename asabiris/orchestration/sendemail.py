@@ -9,7 +9,7 @@ import os
 import re
 import datetime
 import logging
-from typing import List, Tuple, Dict
+from typing import Tuple, Dict
 
 import asab
 import yaml
@@ -63,15 +63,15 @@ class SendEmailOrchestrator:
 		:param attachments:      List of attachments (only used by SMTP)
 		"""
 		body = msg.get("body") or {}
-		email_to=msg.get("to")
-		email_from=msg.get("from")
-		email_subject=msg.get("subject")  # Optional
-		body_template=body["template"]
-		body_template_wrapper=body.get("wrapper")
-		body_params=body.get("params", {})  # Optional
-		email_cc=msg.get("cc", [])  # Optional
-		email_bcc=msg.get("bcc", [])  # Optional
-		attachments=msg.get("attachments", [])
+		email_to = msg.get("to")
+		email_from = msg.get("from")
+		email_subject = msg.get("subject")  # Optional
+		body_template = body["template"]
+		body_template_wrapper = body.get("wrapper")
+		body_params = body.get("params", {})  # Optional
+		email_cc = msg.get("cc", [])  # Optional
+		email_bcc = msg.get("bcc", [])  # Optional
+		attachments = msg.get("attachments", [])
 
 		# Render the body and subject
 		body_html, rendered_subject = await self._render_template(

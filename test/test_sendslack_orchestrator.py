@@ -43,9 +43,8 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 
 	def test_send_invalid_message_format(self):
 		msg = {'invalid': 'message'}
-		result = self.loop.run_until_complete(self.orchestrator.send(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(KeyError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 	def test_send_with_attachments(self):
 		msg = {
@@ -121,25 +120,19 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 
 
 	def test_send_with_invalid_schema(self):
-		# Test sending a message that doesn't conform to the expected schema
 		msg = {
 			'body': 'This is a string, not a dict as expected'
 		}
-
-		result = self.loop.run_until_complete(self.orchestrator.send(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(TypeError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 
 	def test_send_without_body_key(self):
-		# Test sending a message without the required 'body' key
 		msg = {
 			'title': 'Test Message'
 		}
-
-		result = self.loop.run_until_complete(self.orchestrator.send(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(KeyError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 
 if __name__ == '__main__':

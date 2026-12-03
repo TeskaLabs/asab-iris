@@ -6,7 +6,6 @@ import logging
 import asab.web.rest
 import asab.contextvars
 
-from ..schemas.unified import unified
 from ..schemas.emailschema import email_schema
 from ..schemas.mattermostschema import mattermost_schema
 from ..schemas.slackschema import slack_schema
@@ -107,8 +106,39 @@ class WebHandler(object):
 
 	@asab.web.tenant.allow_no_tenant
 	@asab.web.auth.require("asab:notification:send")
-	@asab.web.rest.json_schema_handler(unified)
+	@asab.web.rest.json_schema_handler({"type": "object"})
 	async def send(self, request, *, json_data):
+		"""
+		Send notifications via a unified or legacy typed JSON payload
+
+		Unified: `destination` + `body` + optional `template`.Destinations may be
+		channel targets (`email`, `slack`, `sms`, `push`, `mattermost`, `msteams`)
+		or `user` / `group` (resolved by Iris)
+
+		```json
+		{
+			"destination": [
+				{"type": "email", "value": "tester@teskalabs.com"},
+				{"type": "user", "value": "mongodb:default:XXXXXXXXXXXXXX"},
+				{"type": "group", "value": "Devs"}
+			],
+			"body": {"name": "Ticket Updated", "ticket_id": "TEST-083"},
+			"template": {"template": "Ticket Updated"}
+		}
+		```
+
+		Legacy: same shapes as `/send_*`, with top-level `type`. If `type` is set,
+		the unified path is not used
+
+		Returns `{"result": "OK"|"FAILED", "sent": [...], "failed": [...]}`.
+		---
+		tags: ['Send']
+		responses:
+			'200':
+				description: All notifications accepted for delivery.
+			'400':
+				description: Invalid payload or one or more deliveries failed.
+		"""
 		token = None
 		sent = []
 		failed = []
@@ -121,9 +151,19 @@ class WebHandler(object):
 			if tenant is not None and current_tenant is None:
 				token = asab.contextvars.Tenant.set(tenant)
 
-			msgs = await self.App.NotificationBuildService.build_messages(
-				tenant, json_data
-			)
+			try:
+				msgs = await self.App.NotificationBuildService.build_messages(tenant, json_data)
+			except ASABIrisError as e:
+				return asab.web.rest.json_response(
+					request,
+					{
+						"result": "FAILED",
+						"error": e.Errori18nKey,
+						"error_dict": e.ErrorDict,
+						"tech_err": e.TechMessage,
+					},
+					status=map_error_code_to_status(e.ErrorCode),
+				)
 
 			if not msgs:
 				return asab.web.rest.json_response(
@@ -137,9 +177,11 @@ class WebHandler(object):
 			for msg in msgs:
 				msg_type = msg.pop("type", None)
 				try:
-					await self.App.NotificationDispatchService.send(tenant, msg_type, msg)
+					await self.App.NotificationDispatchService.send_notification(
+						tenant, msg_type, msg
+					)
 					sent.append({"type": msg_type, "result": "OK"})
-			
+
 				except ASABIrisError as e:
 					failed.append({
 						"type": msg_type,
@@ -275,7 +317,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_EMAIL, json_data
 				)
 			except ASABIrisError as e:
@@ -373,7 +415,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_EMAIL, json_data
 				)
 			except ASABIrisError as e:
@@ -470,7 +512,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_SLACK, json_data
 				)
 			except ASABIrisError as e:
@@ -561,7 +603,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_MSTEAMS, json_data
 				)
 			except ASABIrisError as e:
@@ -652,9 +694,9 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_MATTERMOST, json_data)
-				
+
 			except ASABIrisError as e:
 				status_code = map_error_code_to_status(e.ErrorCode)
 				return aiohttp.web.json_response(
@@ -854,7 +896,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_SMS, json_data
 				)
 			except ASABIrisError as e:
@@ -945,7 +987,7 @@ class WebHandler(object):
 
 		try:
 			try:
-				await self.App.NotificationDispatchService.send(
+				await self.App.NotificationDispatchService.send_notification(
 					tenant, CHANNEL_PUSH, json_data
 				)
 			except ASABIrisError as e:

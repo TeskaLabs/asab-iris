@@ -1,9 +1,18 @@
 import asyncio
 import copy
+import fastjsonschema
 import logging
 
 import asab
 from asab.contextvars import Tenant
+
+from ..schemas.unified import unified
+from ..schemas.emailschema import email_schema
+from ..schemas.mattermostschema import mattermost_schema
+from ..schemas.slackschema import slack_schema
+from ..schemas.teamsschema import teams_schema
+from ..schemas.smsschema import sms_schema
+from ..schemas.pushschema import push_schema
 
 from .builders.email import NotificationBuilderEmail
 from .builders.slack import NotificationBuilderSlack
@@ -13,6 +22,7 @@ from .builders.msteams import NotificationBuilderMSTeams
 from .builders.mattermost import NotificationBuilderMattermost
 
 from ..channels import (
+	CHANNELS,
 	CHANNEL_EMAIL,
 	CHANNEL_MATTERMOST,
 	CHANNEL_MSTEAMS,
@@ -54,7 +64,24 @@ class NotificationBuildService(asab.Service):
 
 	def __init__(self, app, service_name="NotificationBuildService"):
 		super().__init__(app, service_name)
+		"""
+		Expand incoming messages into typed notifications
+		Incoming data build layer:
+			- unified / legacy message
+			- schema validation
+			- destination expansion (user, group, channel)
+			- channel-specific message building
+		"""
 		self.SeacatAuthUrl = asab.Config.get("seacat_auth", "url", fallback=None)
+		self.UnifiedJsonValidator = fastjsonschema.compile(unified)
+		self.ValidationSchemaResolver = {
+			CHANNEL_EMAIL: fastjsonschema.compile(email_schema),
+			CHANNEL_MATTERMOST: fastjsonschema.compile(mattermost_schema),
+			CHANNEL_MSTEAMS: fastjsonschema.compile(teams_schema),
+			CHANNEL_PUSH: fastjsonschema.compile(push_schema),
+			CHANNEL_SLACK: fastjsonschema.compile(slack_schema),
+			CHANNEL_SMS: fastjsonschema.compile(sms_schema),
+		}
 
 		self.ReloadLock = asyncio.Lock()
 		self.LibraryReloadPaths = (
@@ -82,78 +109,43 @@ class NotificationBuildService(asab.Service):
 
 	async def build_messages(self, tenant, msg):
 		"""
-		Unified incoming message structure:
+		Expand an incoming message into typed notification dicts
 
-		{
-			"destination": [
-				{"type": "email", "value": "tester@teskalabs.com"},
-				{"type": "user", "value": "mongodb:default:XXXXXXXXXXXXXX"},
-				{"type": "slack", "value": "my-channel"},
-				{"type": "sms", "value": 7777777777},
-				{}, {}, {}
-			],
-			"body": {
-					"tenant": "plus",
-					"name": "Ticket Updated",
-					"description": "Ticket was recently updated.",
-					"ticket_id": "TEST-083",
-					"ticket_updated": {
-						"new_events": 22
-					}
-				},
-			"template": {
-				template: "Ticket Updated",
-				wrapper: "Ticket Updated Wrapper"
-			}
-		}
+		- Legacy: `type` present >> passthrough as a single notification
+		- Unified: validate envelope, expand `destination` via builders
+		- Validate each accumulated notification against its channel schema
+
+		Returns a list of channel-specific messages ready for dispatch
 		"""
 		notifications = []
 
-		# Backward compatibility: notifications already created by producer
+		# Legacy: already typed by producer
 		if msg.get("type") is not None:
 			notifications.append(msg)
-			return notifications
 
-		# New format: one unified generic message as a simple json map
-		msg_destination = msg.pop("destination", None)
-		if msg_destination is None or not isinstance(msg_destination, list):
-			L.warning("Missing destination data in message or wrong format")
-			return notifications
+		else:
+			# Unified envelope >> expand into channel-specific notifications
+			self.validate_unified(tenant, msg)
+			msg_destination = msg.pop("destination")
+			msg_body = msg.get("body")
+			msg_template = msg.get("template")
 
-		msg_body = msg.get("body")
-		msg_template = msg.get("template")
+			for destination in msg_destination:
+				dest_type = destination.get("type")
+				dest_value = destination.get("value")
 
-		for destination in msg_destination:
-			dest_type = destination.get("type")
-			dest_value = destination.get("value")
+				if dest_type is None or len(dest_type) == 0:
+					continue
 
-			if dest_type is None or len(dest_type) == 0:
-				continue
-
-			try:
-				builder_objs = await self.get_notification_builders(
-					tenant,
-					dest_type,
-					dest_value,
-					msg_body,
-					msg_template,
-				)
-
-			except Exception as e:
-				L.error(
-					"Failed to build notification",
-					struct_data={
-						"class": e.__class__.__name__.__str__(),
-						"reason": str(e),
-						"type": dest_type,
-						"tenant": tenant
-					}
-				)
-				continue
-
-			for builder_obj in builder_objs:
 				try:
-					notification = builder_obj.build_notification_dict()
+					builder_objs = await self.get_notification_builders(
+						tenant,
+						dest_type,
+						dest_value,
+						msg_body,
+						msg_template,
+					)
+
 				except Exception as e:
 					L.error(
 						"Failed to build notification",
@@ -165,7 +157,26 @@ class NotificationBuildService(asab.Service):
 						}
 					)
 					continue
-				notifications.append(notification)
+
+				for builder_obj in builder_objs:
+					try:
+						notification = builder_obj.build_notification_dict()
+					except Exception as e:
+						L.error(
+							"Failed to build notification",
+							struct_data={
+								"class": e.__class__.__name__.__str__(),
+								"reason": str(e),
+								"type": dest_type,
+								"tenant": tenant
+							}
+						)
+						continue
+					notifications.append(notification)
+
+		# Typed schema for every accumulated notification
+		for notification in notifications:
+			self.validate_typed(tenant, notification.get("type"), notification)
 
 		return notifications
 
@@ -330,6 +341,39 @@ class NotificationBuildService(asab.Service):
 				raise RuntimeError("SeaCat could not be reached on url: {}".format(self.SeacatAuthUrl))
 
 		return credentials
+
+
+	def validate_unified(self, tenant, msg):
+		try:
+			self.UnifiedJsonValidator(msg)
+		except fastjsonschema.exceptions.JsonSchemaException as e:
+			raise ASABIrisError(
+				ErrorCode.INVALID_FORMAT,
+				tech_message="Unified notification schema validation failed: {}".format(e),
+				error_i18n_key="Invalid input: {{error_message}}.",
+				error_dict={"tenant": tenant, "error_message": str(e)},
+			)
+
+
+	def validate_typed(self, tenant, msg_type, msg):
+		validator = self.ValidationSchemaResolver.get(msg_type)
+		if validator is None:
+			raise ASABIrisError(
+				ErrorCode.INVALID_FORMAT,
+				tech_message="Unsupported message type '{}'. Supported types: {}.".format(msg_type, ", ".join(CHANNELS)),
+				error_i18n_key="Unsupported message type '{{message_type}}'.",
+				error_dict={"message_type": msg_type, "tenant": tenant},
+			)
+
+		try:
+			validator(msg)
+		except fastjsonschema.exceptions.JsonSchemaException as e:
+			raise ASABIrisError(
+				ErrorCode.INVALID_FORMAT,
+				tech_message="Notification schema validation failed for type '{}': {}".format(msg_type, e),
+				error_i18n_key="Invalid input: {{error_message}}.",
+				error_dict={"message_type": msg_type, "error_message": str(e)},
+			)
 
 
 	async def reload_groups(self, event_type=None, library_provider=None, path=None):
