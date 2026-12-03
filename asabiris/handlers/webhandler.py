@@ -34,7 +34,6 @@ L = logging.getLogger(__name__)
 
 #
 
-
 class WebHandler(object):
 	"""
 	REST API for document rendering and outbound notifications.
@@ -139,12 +138,12 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or one or more deliveries failed.
 		"""
+		tenant = json_data.get("tenant", None)
 		token = None
 		sent = []
 		failed = []
 
 		try:
-			tenant = json_data.get("tenant", None)
 			current_tenant = asab.contextvars.Tenant.get(None)
 
 			# Only set tenant from body if there is no tenant already set from the request context
@@ -172,7 +171,7 @@ class WebHandler(object):
 				except ASABIrisError as e:
 					failed.append({
 						"type": msg_type,
-						"result": "FAILED",
+						"result": "ERROR",
 						"error": e.Errori18nKey,
 						"error_dict": e.ErrorDict,
 						"tech_err": e.TechMessage,
@@ -182,35 +181,11 @@ class WebHandler(object):
 					failed.append({"type": msg_type, "result": "FAILED", "error": str(e)})
 
 		except ASABIrisError as e:
-			return asab.web.rest.json_response(
-				request,
-				{
-					"result": "FAILED",
-					"error": e.Errori18nKey,
-					"error_dict": e.ErrorDict,
-					"tech_err": e.TechMessage,
-				},
-				status=map_error_code_to_status(e.ErrorCode),
-			)
+			return self.iris_error_response(request, e)
 
 		except Exception as e:
-			L.exception(
-				"Unexpected error while processing send request; HTTP 400 returned to the client.",
-				struct_data={
-					"endpoint": "send",
-					"tenant": tenant,
-				},
-			)
-			return asab.web.rest.json_response(
-				request,
-				{
-					"result": "FAILED",
-					"error": {
-						"message": str(e),
-						"error_code": "GENERAL_ERROR",
-					},
-				},
-				status=400,
+			return self.general_error_response(
+				request, e, {"type": "send", "tenant": tenant}
 			)
 
 		finally:
@@ -340,35 +315,16 @@ class WebHandler(object):
 					tenant, CHANNEL_EMAIL, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing email send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_email",
-						"tenant": tenant,
-						"template": json_data.get("body", {}).get("template"),
-					},
-				)
-				return asab.web.rest.json_response(
+				return self.general_error_response(
 					request,
+					e,
 					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
+						"type": CHANNEL_EMAIL,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
 					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -438,35 +394,16 @@ class WebHandler(object):
 					tenant, CHANNEL_EMAIL, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing email send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_email",
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_EMAIL,
 						"tenant": tenant,
 						"template": json_data.get("body", {}).get("template") if isinstance(json_data, dict) else None,
 					},
-				)
-				return asab.web.rest.json_response(
-					request,
-					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
-					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -535,36 +472,18 @@ class WebHandler(object):
 					tenant, CHANNEL_SLACK, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except SlackApiError as e:
 				raise aiohttp.web.HTTPServiceUnavailable(text="{}".format(e))
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing Slack send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_slack",
-						"tenant": tenant,
-						"template": json_data.get("body", {}).get("template"),
-					},
-				)
-				return aiohttp.web.json_response(
+				return self.general_error_response(
+					request,
+					e,
 					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
+						"type": CHANNEL_SLACK,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
 					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -626,34 +545,16 @@ class WebHandler(object):
 					tenant, CHANNEL_MSTEAMS, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing Microsoft Teams send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_msteams",
-						"tenant": tenant,
-						"template": json_data.get("body", {}).get("template"),
-					},
-				)
-				return aiohttp.web.json_response(
+				return self.general_error_response(
+					request,
+					e,
 					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
+						"type": CHANNEL_MSTEAMS,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
 					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -717,34 +618,16 @@ class WebHandler(object):
 					tenant, CHANNEL_MATTERMOST, json_data)
 
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing Mattermost send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_mattermost",
-						"tenant": tenant,
-						"template": json_data.get("body", {}).get("template"),
-					},
-				)
-				return aiohttp.web.json_response(
+				return self.general_error_response(
+					request,
+					e,
 					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
+						"type": CHANNEL_MATTERMOST,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
 					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -824,29 +707,18 @@ class WebHandler(object):
 		try:
 			html = await self.App.RenderReportOrchestrator.render(template, template_data)
 		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
+			return self.iris_error_response(request, e)
 		except Exception as e:
-			L.exception(
-				"Unexpected error while rendering a template; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "render", "tenant": tenant, "template": template, "format": fmt},
+			return self.general_error_response(
+				request,
+				e,
+				{
+					"type": "render",
+					"tenant": tenant,
+					"template": template,
+					"format": fmt
+				},
 			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
@@ -919,34 +791,16 @@ class WebHandler(object):
 					tenant, CHANNEL_SMS, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing SMS send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_sms",
-						"tenant": tenant,
-						"template": json_data.get("body", {}).get("template"),
-					},
-				)
-				return aiohttp.web.json_response(
+				return self.general_error_response(
+					request,
+					e,
 					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
+						"type": CHANNEL_SMS,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
 					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -1010,35 +864,17 @@ class WebHandler(object):
 					tenant, CHANNEL_PUSH, json_data
 				)
 			except ASABIrisError as e:
-				status_code = map_error_code_to_status(e.ErrorCode)
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=status_code,
-				)
+				return self.iris_error_response(request, e)
 			except Exception as e:
-				L.exception(
-					"Unexpected error while processing push send request; HTTP 400 returned to the client.",
-					struct_data={
-						"endpoint": "send_push",
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_PUSH,
 						"tenant": tenant,
 						"topic": json_data.get("topic"),
 						"template": json_data.get("body", {}).get("template"),
 					},
-				)
-				return aiohttp.web.json_response(
-					{
-						"result": "FAILED",
-						"error": {
-							"message": str(e),
-							"error_code": "GENERAL_ERROR",
-						},
-					},
-					status=400,
 				)
 			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
@@ -1101,7 +937,8 @@ class WebHandler(object):
 		m365_service = self.App.get_service("M365EmailOutputService")
 		if m365_service is None:
 			# Service not configured
-			return aiohttp.web.json_response(
+			return asab.web.rest.json_response(
+				request,
 				{
 					"result": "ERROR",
 					"message": "M365EmailOutputService is not configured.",
@@ -1114,16 +951,7 @@ class WebHandler(object):
 			try:
 				auth_url = await m365_service.build_authorization_uri()
 			except ASABIrisError as e:
-				# Nicely propagate Iris errors
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=400,
-				)
+				return self.iris_error_response(request, e)
 			# Redirect browser to Microsoft login page
 			return aiohttp.web.HTTPFound(auth_url)
 
@@ -1134,15 +962,7 @@ class WebHandler(object):
 		try:
 			await m365_service.exchange_code_for_tokens(code, state)
 		except ASABIrisError as e:
-			return aiohttp.web.json_response(
-				{
-					"result": "ERROR",
-					"error": e.Errori18nKey,
-					"error_dict": e.ErrorDict,
-					"tech_err": e.TechMessage,
-				},
-				status=400,
-			)
+			return self.iris_error_response(request, e)
 		except Exception:
 			L.exception(
 				"Unexpected error during Microsoft 365 OAuth token exchange on /authorize_ms365; HTTP 500 returned to the client.",
@@ -1161,6 +981,41 @@ class WebHandler(object):
 				"MS365 delegated authorization successful. "
 				"You can close this window and retry sending the email from Iris."
 			)
+		)
+
+
+	def iris_error_response(self, request, error):
+		L.error(
+			error.ErrorCode.get_i18n_name(),
+			struct_data=(error.ErrorDict or {}) | {"tech_message": error.TechMessage}
+		)
+		return asab.web.rest.json_response(
+			request,
+			{
+				"result": "ERROR",
+				"error": error.Errori18nKey,
+				"error_dict": error.ErrorDict,
+				"tech_err": error.TechMessage,
+			},
+			status=map_error_code_to_status(error.ErrorCode),
+		)
+
+
+	def general_error_response(self, request, exception, struct_data):
+		L.exception(
+			"Unexpected error while processing send request; HTTP 400 returned to the client.",
+			struct_data=struct_data,
+		)
+		return asab.web.rest.json_response(
+			request,
+			{
+				"result": "FAILED",
+				"error": {
+					"message": str(exception),
+					"error_code": "GENERAL_ERROR",
+				},
+			},
+			status=400,
 		)
 
 
