@@ -1,4 +1,4 @@
-from .dispatcher import NotificationDispatchService
+from .service import NotificationDispatchService
 
 
 __all__ = [
