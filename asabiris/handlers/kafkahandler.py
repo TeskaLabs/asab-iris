@@ -200,6 +200,18 @@ class KafkaHandler(asab.Service):
 						e, msg_type, built
 					)
 
+		except ASABIrisError as e:
+			L.error(
+				e.ErrorCode.get_i18n_name(),
+				struct_data=(e.ErrorDict or {}) | {"tech_message": e.TechMessage}
+			)
+
+		except Exception as e:
+				L.error(
+					"Failed to build and send notifications.",
+					struct_data={"tenant": tenant, "error_type": e.__class__.__name__},
+				)
+
 		finally:
 			if token is not None:
 				try:

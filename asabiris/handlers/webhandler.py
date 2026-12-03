@@ -151,20 +151,7 @@ class WebHandler(object):
 			if tenant is not None and current_tenant is None:
 				token = asab.contextvars.Tenant.set(tenant)
 
-			try:
-				msgs = await self.App.NotificationBuildService.build_messages(tenant, json_data)
-			except ASABIrisError as e:
-				return asab.web.rest.json_response(
-					request,
-					{
-						"result": "FAILED",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=map_error_code_to_status(e.ErrorCode),
-				)
-
+			msgs = await self.App.NotificationBuildService.build_messages(tenant, json_data)
 			if not msgs:
 				return asab.web.rest.json_response(
 					request,
@@ -193,6 +180,38 @@ class WebHandler(object):
 
 				except Exception as e:
 					failed.append({"type": msg_type, "result": "FAILED", "error": str(e)})
+
+		except ASABIrisError as e:
+			return asab.web.rest.json_response(
+				request,
+				{
+					"result": "FAILED",
+					"error": e.Errori18nKey,
+					"error_dict": e.ErrorDict,
+					"tech_err": e.TechMessage,
+				},
+				status=map_error_code_to_status(e.ErrorCode),
+			)
+
+		except Exception as e:
+			L.exception(
+				"Unexpected error while processing send request; HTTP 400 returned to the client.",
+				struct_data={
+					"endpoint": "send",
+					"tenant": tenant,
+				},
+			)
+			return asab.web.rest.json_response(
+				request,
+				{
+					"result": "FAILED",
+					"error": {
+						"message": str(e),
+						"error_code": "GENERAL_ERROR",
+					},
+				},
+				status=400,
+			)
 
 		finally:
 			if token is not None:

@@ -1,4 +1,6 @@
 from .abc import NotificationBuilderABC
+from ...errors import ASABIrisError, ErrorCode
+
 
 
 class NotificationBuilderSMS(NotificationBuilderABC):
@@ -20,9 +22,21 @@ class NotificationBuilderSMS(NotificationBuilderABC):
 
 		# TODO: asab-iris can take ONE phone number => take the first configured; discard the rest
 		if isinstance(self.DestinationValue, list):
-			return self.DestinationValue[0]
+			return str(self.DestinationValue[0])
 
-		return self.DestinationValue.split(",")[0]  # 1 str item
+		if isinstance(self.DestinationValue, str):
+			self.DestinationValue.split(",")[0]  # 1 str item
+
+		raise ASABIrisError(
+			ErrorCode.INVALID_FORMAT,
+			tech_message="Invalid destination format",
+			error_i18n_key="Invalid destination format.",
+			error_dict={
+				"tenant": self.Tenant,
+				"type": self.NotificationType,
+				"destination": self.DestinationValue
+			},
+		)
 
 
 	def build_notification_dict(self):

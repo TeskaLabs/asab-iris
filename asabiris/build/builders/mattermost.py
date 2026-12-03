@@ -1,6 +1,7 @@
 import re
 
 from .abc import NotificationBuilderABC
+from ...errors import ASABIrisError, ErrorCode
 
 CHANNEL_ID_RE = re.compile(r"^[a-z0-9]{26}$")
 USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{2,21}$")
@@ -44,15 +45,25 @@ class NotificationBuilderMattermost(NotificationBuilderABC):
 		elif isinstance(self.DestinationValue, str):
 			value = self.DestinationValue.split(",")[0].strip()
 		else:
-			return None, None
+			value = self.DestinationValue
 
-		if CHANNEL_ID_RE.fullmatch(value):
-			return value, None
+		if isinstance(value, str):
+			if CHANNEL_ID_RE.fullmatch(value):
+				return value, None
 
-		if USERNAME_RE.fullmatch(value):
-			return None, value
+			if USERNAME_RE.fullmatch(value):
+				return None, value
 
-		return None, None
+		raise ASABIrisError(
+			ErrorCode.INVALID_FORMAT,
+			tech_message="Invalid destination format",
+			error_i18n_key="Invalid destination format.",
+			error_dict={
+				"tenant": self.Tenant,
+				"type": self.NotificationType,
+				"destination": self.DestinationValue
+			},
+		)
 
 
 	def build_notification_dict(self):

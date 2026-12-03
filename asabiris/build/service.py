@@ -145,7 +145,6 @@ class NotificationBuildService(asab.Service):
 						msg_body,
 						msg_template,
 					)
-
 				except Exception as e:
 					L.error(
 						"Failed to build notification",
@@ -161,6 +160,12 @@ class NotificationBuildService(asab.Service):
 				for builder_obj in builder_objs:
 					try:
 						notification = builder_obj.build_notification_dict()
+					except ASABIrisError as e:
+						L.error(
+							e.ErrorCode.get_i18n_name(),
+							struct_data=(e.ErrorDict or {}) | {"tech_message": e.TechMessage}
+						)
+						continue
 					except Exception as e:
 						L.error(
 							"Failed to build notification",
@@ -176,7 +181,15 @@ class NotificationBuildService(asab.Service):
 
 		# Typed schema for every accumulated notification
 		for notification in notifications:
-			self.validate_typed(tenant, notification.get("type"), notification)
+			try:
+				msg_type = notification.get("type")
+				self.validate_typed(tenant, msg_type, notification)
+			except ASABIrisError as e:
+				L.warning(
+					"Message validation failed",
+					struct_data=(e.ErrorDict or {}) | {"tech_message": e.TechMessage}
+				)
+			continue
 
 		return notifications
 
@@ -309,9 +322,9 @@ class NotificationBuildService(asab.Service):
 		try:
 			url = self._get_credentials_url(credentials_id)
 		except ASABIrisError as e:
-			L.warning(
+			L.error(
 				e.ErrorCode.get_i18n_name(),
-				struct_data={"tech_message": e.TechMessage}
+				struct_data=(e.ErrorDict or {}) | {"tech_message": e.TechMessage}
 			)
 			return {}
 

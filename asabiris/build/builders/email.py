@@ -1,4 +1,6 @@
 from .abc import NotificationBuilderABC
+from ...errors import ASABIrisError, ErrorCode
+
 
 
 class NotificationBuilderEmail(NotificationBuilderABC):
@@ -17,11 +19,19 @@ class NotificationBuilderEmail(NotificationBuilderABC):
 
 		if isinstance(self.DestinationValue, list):
 			return self.DestinationValue
-
 		if isinstance(self.DestinationValue, str):
 			return [a.strip() for a in self.DestinationValue.split(",") if a.strip()]
 
-		return list(self.DestinationValue)  # 1 & several as an array
+		raise ASABIrisError(
+			ErrorCode.INVALID_FORMAT,
+			tech_message="Invalid destination format",
+			error_i18n_key="Invalid destination format.",
+			error_dict={
+				"tenant": self.Tenant,
+				"type": self.NotificationType,
+				"destination": self.DestinationValue
+			},
+		)
 
 
 	def build_notification_dict(self):
