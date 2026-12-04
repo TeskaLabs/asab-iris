@@ -13,30 +13,47 @@ class NotificationBuilderSMS(NotificationBuilderABC):
 	def set_destination(self):
 		"""
 		Normalize DestinationValue into a single phone number string
+		None / "" / [] >> "" (output service may fall back to configured default), if any
+		Present but unusable (e.g. 0) → INVALID_FORMAT
 		"""
-		if not self.DestinationValue:
+		value = self.DestinationValue
+		# No value: do not raise >> allow potential fallback to tenant/global [sms] default
+		if value is None or value == "" or value == []:
 			return ""
 
-		if isinstance(self.DestinationValue, int):
-			return str(self.DestinationValue)
-
 		# TODO: asab-iris can take ONE phone number => take the first configured; discard the rest
-		if isinstance(self.DestinationValue, list):
-			return str(self.DestinationValue[0])
+		if isinstance(value, list):
+			value = value[0]
 
-		if isinstance(self.DestinationValue, str):
-			return self.DestinationValue.split(",")[0]  # 1 str item
+		elif isinstance(value, str):
+			value = value.split(",")[0].strip()
 
-		raise ASABIrisError(
-			ErrorCode.INVALID_FORMAT,
-			tech_message="Invalid destination format",
-			error_i18n_key="Invalid destination format.",
-			error_dict={
-				"tenant": self.Tenant,
-				"type": self.NotificationType,
-				"destination": self.DestinationValue
-			},
-		)
+		elif not isinstance(value, int):
+			raise ASABIrisError(
+				ErrorCode.INVALID_FORMAT,
+				tech_message="Invalid destination format",
+				error_i18n_key="Invalid destination format.",
+				error_dict={
+					"tenant": self.Tenant,
+					"type": self.NotificationType,
+					"destination": self.DestinationValue,
+				},
+			)
+
+		# Present but not a usable phone number >> do not fall back (would mis-deliver)
+		# Check for "", 0, None, False, [], {}
+		if not value or value == "0":
+			raise ASABIrisError(
+				ErrorCode.INVALID_FORMAT,
+				tech_message="Invalid destination format",
+				error_i18n_key="Invalid destination format.",
+				error_dict={
+					"tenant": self.Tenant,
+					"type": self.NotificationType,
+					"destination": self.DestinationValue,
+				},
+			)
+		return str(value)
 
 
 	def build_notification_dict(self):
