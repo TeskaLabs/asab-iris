@@ -65,6 +65,34 @@ class WebHandler(object):
 		web_app.router.add_get(r"/authorize_ms365", self.authorize_ms365)
 
 
+	def _resolve_tenant(self, json_data):
+		"""
+		Global configs apply when there is no tenant in the request context
+		i.e. asab.contextvars.Tenant is unset/None:
+		- No ?tenant=... on the URL
+		- No "tenant" in the JSON payload (nothing gets installed into context)
+		- Request is allowed without a tenant (allow_no_tenant)
+		"""
+		tenant = json_data.get("tenant", None) if isinstance(json_data, dict) else None
+		current_tenant = asab.contextvars.Tenant.get(None)
+		token = None
+
+		# Only set tenant from body if there is no tenant already set from the request context
+		# body tenant, no context >> set context from body, use body
+		if tenant is not None and current_tenant is None:
+			token = asab.contextvars.Tenant.set(tenant)
+
+		# No body tenant, but query/context has one >> passes the context tenant
+		# Matters for /send group lookup (by tenant storage)
+		elif tenant is None:
+			tenant = current_tenant
+
+		# body + context >> leave context alone, still pass the body tenant
+		# TODO: Follows the current iris logic, discuss (context wins or reject mismatch?)
+		# neither >> tenant stays None
+		return tenant, token
+
+
 	@asab.web.tenant.allow_no_tenant
 	@asab.web.auth.require("asab:notification:send")
 	async def get_features(self, request):
@@ -140,25 +168,23 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or one or more deliveries failed.
 		"""
-		tenant = json_data.get("tenant", None)
-		token = None
+		tenant, token = self._resolve_tenant(json_data)
 		sent = []
 		failed = []
 
 		try:
-			current_tenant = asab.contextvars.Tenant.get(None)
-
-			# Only set tenant from body if there is no tenant already set from the request context
-			if tenant is not None and current_tenant is None:
-				token = asab.contextvars.Tenant.set(tenant)
-
 			notifications = await self.App.NotificationBuildService.build_notifications(tenant, json_data)
 			if not notifications:
+				L.warning(
+					"Send request produced no notifications and was rejected",
+					struct_data={"tenant": tenant}
+				)
 				return asab.web.rest.json_response(
 					request,
-					response={
+					{
 						"result": "FAILED",
-						"error": "No notifications could be built from the request."},
+						"error": "No notifications could be built from the request."
+					},
 					status=400,
 				)
 
@@ -305,11 +331,7 @@ class WebHandler(object):
 			'504':
 				description: SMTP timeout.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -384,11 +406,7 @@ class WebHandler(object):
 
 		json_data = expr.evaluate(await request.json())
 		# TODO: Apply email_schema to the result
-		token = None
-		tenant = json_data.get("tenant", None) if isinstance(json_data, dict) else None
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -462,11 +480,7 @@ class WebHandler(object):
 			'503':
 				description: Slack service unavailable.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -535,11 +549,7 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or Microsoft Teams not configured.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -608,11 +618,7 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or Mattermost not configured.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -697,13 +703,7 @@ class WebHandler(object):
 		template = request.query.get("template", None)
 		template_data = await request.json()
 
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
-
+		tenant, token = self._resolve_tenant(template_data)
 
 		# Render a body
 		try:
@@ -781,11 +781,7 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload, invalid phone number, or SMS not configured.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
@@ -854,11 +850,7 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or push service not configured.
 		"""
-		token = None
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
 			try:
