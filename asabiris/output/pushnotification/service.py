@@ -130,7 +130,7 @@ class PushOutputService(asab.Service):
 							ErrorCode.SERVER_ERROR,
 							tech_message="Push failed: {} {}".format(resp.status, text),
 							error_i18n_key="Push notification failed.",
-							error_dict={"error_message": text}
+							error_dict={"error_message": text, "topic": topic}
 						)
 		except aiohttp.ClientError as err:
 			L.error(
@@ -146,7 +146,7 @@ class PushOutputService(asab.Service):
 				ErrorCode.SERVER_ERROR,
 				tech_message="Network error while sending push.",
 				error_i18n_key="Error occurred while sending push. Reason: '{{error_message}}'.",
-				error_dict={"error_message": str(err)}
+				error_dict={"error_message": str(err), "topic": topic}
 			)
 
 		AuditLogger.log(

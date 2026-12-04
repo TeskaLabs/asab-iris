@@ -1,10 +1,7 @@
 import logging
 
-import fastjsonschema
-
 from ..errors import ASABIrisError, ErrorCode
 from ..formatter.jinja.service import construct_context
-from ..schemas.mattermostschema import mattermost_schema
 
 L = logging.getLogger(__name__)
 
@@ -13,19 +10,16 @@ class SendMattermostOrchestrator(object):
 	"""
 	Render Mattermost templates and route the resulting payload to the output service.
 
-	This orchestrator validates the inbound IRIS message shape, enforces the
-	`/Templates/Mattermost/` template location, renders the main message body with
-	Jinja, optionally renders structured `props`, and then delegates delivery to
-	`MattermostOutputService`.
+	This orchestrator enforces the `/Templates/Mattermost/` template location,
+	renders the main message body with Jinja, optionally renders structured
+	`props`, and then delegates delivery to `MattermostOutputService`
 	"""
-
-	ValidationSchemaMattermost = fastjsonschema.compile(mattermost_schema)
 
 	def __init__(self, app):
 		self.JinjaService = app.get_service("JinjaService")
 		self.MattermostOutputService = app.get_service("MattermostOutputService")
 
-	async def send_to_mattermost(self, msg):
+	async def send(self, msg):
 		"""
 		Send a Mattermost notification described by an IRIS message.
 
@@ -47,15 +41,6 @@ class SendMattermostOrchestrator(object):
 			ASABIrisError: When the template path is invalid or when downstream
 				Mattermost delivery fails.
 		"""
-		try:
-			SendMattermostOrchestrator.ValidationSchemaMattermost(msg)
-		except fastjsonschema.exceptions.JsonSchemaException as e:
-			L.warning(
-				"Mattermost notification request failed schema validation; fix the request payload structure.",
-				struct_data={"validation_error": str(e)},
-			)
-			return
-
 		body = msg["body"]
 		template = body["template"]
 		if not template.startswith("/Templates/Mattermost/"):

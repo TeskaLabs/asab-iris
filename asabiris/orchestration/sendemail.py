@@ -9,7 +9,7 @@ import os
 import re
 import datetime
 import logging
-from typing import List, Tuple, Dict
+from typing import Tuple, Dict
 
 import asab
 import yaml
@@ -49,18 +49,7 @@ class SendEmailOrchestrator:
 			return [str(x) for x in recipients]
 		return [str(recipients)]
 
-	async def send_email(
-		self,
-		email_to: List[str],
-		body_template: str,
-		body_template_wrapper=None,
-		body_params=None,
-		email_from=None,
-		email_cc=None,
-		email_bcc=None,
-		email_subject=None,
-		attachments=None
-	):
+	async def send(self, msg):
 		"""
 		Send an email using rendered template and delegate to the configured provider.
 		:param email_to:    List of recipient addresses
@@ -73,10 +62,16 @@ class SendEmailOrchestrator:
 		:param email_subject:    Subject line
 		:param attachments:      List of attachments (only used by SMTP)
 		"""
-		body_params = body_params or {}
-		attachments = attachments or []
-		email_cc = email_cc or []
-		email_bcc = email_bcc or []
+		body = msg.get("body") or {}
+		email_to = msg.get("to")
+		email_from = msg.get("from")
+		email_subject = msg.get("subject")  # Optional
+		body_template = body["template"]
+		body_template_wrapper = body.get("wrapper")
+		body_params = body.get("params", {})  # Optional
+		email_cc = msg.get("cc", [])  # Optional
+		email_bcc = msg.get("bcc", [])  # Optional
+		attachments = msg.get("attachments", [])
 
 		# Render the body and subject
 		body_html, rendered_subject = await self._render_template(
