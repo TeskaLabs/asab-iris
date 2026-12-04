@@ -162,16 +162,15 @@ class KafkaHandler(asab.Service):
 			)
 
 		try:
-			msgs = await self.App.NotificationBuildService.build_messages(tenant, msg)
-
-			if not msgs:
+			notifications = await self.App.NotificationBuildService.build_notifications(tenant, msg)
+			if not notifications:
 				L.error(
 					"Kafka message produced no notifications",
 					struct_data={"tenant": tenant}
 				)
 				return
 
-			for built in msgs:
+			for built in notifications:
 				msg_type = built.pop("type", None)
 				try:
 					await self.NotificationDispatchService.send_notification(

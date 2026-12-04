@@ -107,7 +107,7 @@ class NotificationBuildService(asab.Service):
 		self.App.TaskService.schedule(self.reload_groups())
 
 
-	async def build_messages(self, tenant, msg):
+	async def build_notifications(self, tenant, msg):
 		"""
 		Expand an incoming message into typed notification dicts
 
@@ -180,10 +180,12 @@ class NotificationBuildService(asab.Service):
 					notifications.append(notification)
 
 		# Typed schema for every accumulated notification
+		to_send = []
 		for notification in notifications:
 			try:
 				msg_type = notification.get("type")
 				self.validate_typed(tenant, msg_type, notification)
+				to_send.append(notification)
 			except ASABIrisError as e:
 				L.warning(
 					"Message validation failed",
@@ -191,7 +193,7 @@ class NotificationBuildService(asab.Service):
 				)
 			continue
 
-		return notifications
+		return to_send
 
 
 	async def get_notification_builders(self, tenant, dest_type, dest_value, msg_body, msg_template, visited=None):

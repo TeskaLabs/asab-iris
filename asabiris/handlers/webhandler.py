@@ -152,8 +152,8 @@ class WebHandler(object):
 			if tenant is not None and current_tenant is None:
 				token = asab.contextvars.Tenant.set(tenant)
 
-			msgs = await self.App.NotificationBuildService.build_messages(tenant, json_data)
-			if not msgs:
+			notifications = await self.App.NotificationBuildService.build_notifications(tenant, json_data)
+			if not notifications:
 				return asab.web.rest.json_response(
 					request,
 					response={
@@ -162,7 +162,7 @@ class WebHandler(object):
 					status=400,
 				)
 
-			for msg in msgs:
+			for msg in notifications:
 				msg_type = msg.pop("type", None)
 				try:
 					await self.App.NotificationDispatchService.send_notification(
