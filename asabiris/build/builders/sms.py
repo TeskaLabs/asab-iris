@@ -25,7 +25,7 @@ class NotificationBuilderSMS(NotificationBuilderABC):
 			return str(self.DestinationValue[0])
 
 		if isinstance(self.DestinationValue, str):
-			self.DestinationValue.split(",")[0]  # 1 str item
+			return self.DestinationValue.split(",")[0]  # 1 str item
 
 		raise ASABIrisError(
 			ErrorCode.INVALID_FORMAT,
