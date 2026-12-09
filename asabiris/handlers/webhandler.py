@@ -1,12 +1,10 @@
-import logging
-
+import aiohttp.web
+import aiohttp.payload_streamer
 import jsonata
+import logging
 
 import asab.web.rest
 import asab.contextvars
-
-import aiohttp.web
-import aiohttp.payload_streamer
 
 from ..schemas.emailschema import email_schema
 from ..schemas.mattermostschema import mattermost_schema
@@ -15,7 +13,15 @@ from ..schemas.smsschema import sms_schema
 from ..schemas.teamsschema import teams_schema
 from ..schemas.pushschema import push_schema
 
-from ..errors import ASABIrisError, ErrorCode
+from ..channels import (
+	CHANNEL_EMAIL,
+	CHANNEL_MATTERMOST,
+	CHANNEL_MSTEAMS,
+	CHANNEL_PUSH,
+	CHANNEL_SLACK,
+	CHANNEL_SMS
+)
+from ..errors import ASABIrisError, map_error_code_to_status
 
 try:
 	from slack_sdk.errors import SlackApiError
@@ -27,6 +33,7 @@ except ModuleNotFoundError:
 L = logging.getLogger(__name__)
 
 #
+
 
 
 class WebHandler(object):
@@ -43,6 +50,8 @@ class WebHandler(object):
 
 		web_app = app.WebContainer.WebApp
 		web_app.router.add_get(r"/features", self.get_features)
+
+		web_app.router.add_put(r"/send", self.send)
 		web_app.router.add_put(r"/send_email", self.send_email)
 		web_app.router.add_put(r"/send_mail", self.send_email)  # This one is for backward compatibility
 		web_app.router.add_put(r"/send_email_jsonata/{jsonata}", self.send_email_jsonata)
@@ -56,7 +65,36 @@ class WebHandler(object):
 		web_app.router.add_get(r"/authorize_ms365", self.authorize_ms365)
 
 
+	def _resolve_tenant(self, json_data):
+		"""
+		Global configs apply when there is no tenant in the request context
+		i.e. asab.contextvars.Tenant is unset/None:
+		- No ?tenant=... on the URL
+		- No "tenant" in the JSON payload (nothing gets installed into context)
+		- Request is allowed without a tenant (allow_no_tenant)
+		"""
+		tenant = json_data.get("tenant", None) if isinstance(json_data, dict) else None
+		current_tenant = asab.contextvars.Tenant.get(None)
+		token = None
+
+		# Only set tenant from body if there is no tenant already set from the request context
+		# body tenant, no context >> set context from body, use body
+		if tenant is not None and current_tenant is None:
+			token = asab.contextvars.Tenant.set(tenant)
+
+		# No body tenant, but query/context has one >> passes the context tenant
+		# Matters for /send group lookup (by tenant storage)
+		elif tenant is None:
+			tenant = current_tenant
+
+		# body + context >> leave context alone, still pass the body tenant
+		# TODO: Follows the current iris logic, discuss (context wins or reject mismatch?)
+		# neither >> tenant stays None
+		return tenant, token
+
+
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	async def get_features(self, request):
 		"""
 		List notification channels enabled in the current Iris instance.
@@ -94,7 +132,108 @@ class WebHandler(object):
 		}
 		return asab.web.rest.json_response(request, response)
 
+
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
+	@asab.web.rest.json_schema_handler({"type": "object"})
+	async def send(self, request, *, json_data):
+		"""
+		Send notifications via a unified or legacy typed JSON payload
+
+		Unified: `destination` + `body` + optional `template`.Destinations may be
+		channel targets (`email`, `slack`, `sms`, `push`, `mattermost`, `msteams`)
+		or `user` / `group` (resolved by Iris)
+
+		```json
+		{
+			"destination": [
+				{"type": "email", "value": "tester@teskalabs.com"},
+				{"type": "user", "value": "mongodb:default:XXXXXXXXXXXXXX"},
+				{"type": "group", "value": "Devs"}
+			],
+			"body": {"name": "Ticket Updated", "ticket_id": "TEST-083"},
+			"template": {"template": "Ticket Updated"}
+		}
+		```
+
+		Legacy: same shapes as `/send_*`, with top-level `type`. If `type` is set,
+		the unified path is not used
+
+		Returns `{"result": "OK"|"FAILED", "sent": [...], "failed": [...]}`.
+		---
+		tags: ['Send']
+		responses:
+			'200':
+				description: All notifications accepted for delivery.
+			'400':
+				description: Invalid payload or one or more deliveries failed.
+		"""
+		tenant, token = self._resolve_tenant(json_data)
+		sent = []
+		failed = []
+
+		try:
+			notifications = await self.App.NotificationBuildService.build_notifications(tenant, json_data)
+			if not notifications:
+				L.warning(
+					"Send request produced no notifications and was rejected",
+					struct_data={"tenant": tenant}
+				)
+				return asab.web.rest.json_response(
+					request,
+					{
+						"result": "FAILED",
+						"error": "No notifications could be built from the request."
+					},
+					status=400,
+				)
+
+			for msg in notifications:
+				msg_type = msg.pop("type", None)
+				try:
+					await self.App.NotificationDispatchService.send_notification(
+						tenant, msg_type, msg
+					)
+					sent.append({"type": msg_type, "result": "OK"})
+
+				except ASABIrisError as e:
+					failed.append({
+						"type": msg_type,
+						"result": "ERROR",
+						"error": e.Errori18nKey,
+						"error_dict": e.ErrorDict,
+						"tech_err": e.TechMessage,
+					})
+
+				except Exception as e:
+					failed.append({"type": msg_type, "result": "FAILED", "error": str(e)})
+
+		except ASABIrisError as e:
+			return self.iris_error_response(request, e)
+
+		except Exception as e:
+			return self.general_error_response(
+				request, e, {"type": "send", "tenant": tenant}
+			)
+
+		finally:
+			if token is not None:
+				asab.contextvars.Tenant.reset(token)
+
+		if failed:
+			result, status = "FAILED", 400
+		else:
+			result, status = "OK", 200
+
+		return asab.web.rest.json_response(
+			request,
+			{"result": result, "sent": sent, "failed": failed},
+			status=status,
+		)
+
+
+	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(email_schema)
 	async def send_email(self, request, *, json_data):
 		"""
@@ -192,9 +331,33 @@ class WebHandler(object):
 			'504':
 				description: SMTP timeout.
 		"""
-		return await self._send_email(request, json_data)
+		tenant, token = self._resolve_tenant(json_data)
+
+		try:
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_EMAIL, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_EMAIL,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
+		finally:
+			if token is not None:
+				asab.contextvars.Tenant.reset(token)
+
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	async def send_email_jsonata(self, request):
 		"""
 		Transform the request body with a JSONata template, then send the result via `/send_email`.
@@ -241,76 +404,35 @@ class WebHandler(object):
 		async with self.App.LibraryService.open('/Templates/JSONata/' + jsonata_template + '.txt') as b:
 			expr = jsonata.Jsonata(b.read().decode("utf-8"))
 
-		result = expr.evaluate(await request.json())
+		json_data = expr.evaluate(await request.json())
 		# TODO: Apply email_schema to the result
-		return await self._send_email(request, json_data=result)
-
-	async def _send_email(self, request, json_data):
-		# If neither SMTP nor MS365 was set up, fail early
-		if self.App.SendEmailOrchestrator is None:
-			L.info(
-				"Email send request rejected because no email provider is configured. Configure [smtp] host or [m365_email], or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "Email service is not configured."
-				},
-				status=400
-			)
-
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		# Only set tenant from body if there is no tenant already set from the request context
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
-			await self.App.SendEmailOrchestrator.send_email(
-				email_to=json_data.get("to", None),
-				body_template=json_data["body"]["template"],
-				body_template_wrapper=json_data["body"].get("wrapper", None),
-				email_cc=json_data.get("cc", []),  # Optional
-				email_bcc=json_data.get("bcc", []),  # Optional
-				email_subject=json_data.get("subject", None),  # Optional
-				email_from=json_data.get("from"),
-				body_params=json_data["body"].get("params", {}),  # Optional
-				attachments=json_data.get("attachments", []),
-			)
-		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing email send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_email", "tenant": tenant, "template": json_data.get("body", {}).get("template")},
-			)
-			bad_response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return asab.web.rest.json_response(request, bad_response, status=400)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_EMAIL, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_EMAIL,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template") if isinstance(json_data, dict) else None,
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(slack_schema)
 	async def send_slack(self, request, *, json_data):
 		"""
@@ -358,62 +480,35 @@ class WebHandler(object):
 			'503':
 				description: Slack service unavailable.
 		"""
-		if self.App.SendSlackOrchestrator is None:
-			L.info(
-				"Slack send request rejected because Slack is not configured. Add [slack] configuration or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "Slack service is not configured."
-				},
-				status=400
-			)
-
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
-			await self.App.SendSlackOrchestrator.send_to_slack(json_data)
-		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-
-		except SlackApiError as e:
-			raise aiohttp.web.HTTPServiceUnavailable(text="{}".format(e))
-		# More specific exception handling goes here so that the service provides nice output
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing Slack send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_slack", "tenant": tenant, "template": json_data.get("body", {}).get("template")},
-			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_SLACK, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except SlackApiError as e:
+				raise aiohttp.web.HTTPServiceUnavailable(text="{}".format(e))
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_SLACK,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(teams_schema)
 	async def send_msteams(self, request, *, json_data):
 		"""
@@ -454,58 +549,33 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or Microsoft Teams not configured.
 		"""
-		if self.App.SendMSTeamsOrchestrator is None:
-			L.info(
-				"Microsoft Teams send request rejected because MS Teams is not configured. Add [msteams] webhook_url or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "MSTeams service is not configured."
-				},
-				status=400
-			)
-
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
-			await self.App.SendMSTeamsOrchestrator.send_to_msteams(json_data)
-		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing Microsoft Teams send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_msteams", "tenant": tenant, "template": json_data.get("body", {}).get("template")},
-			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_MSTEAMS, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_MSTEAMS,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(mattermost_schema)
 	async def send_mattermost(self, request, *, json_data):
 		"""
@@ -548,57 +618,33 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or Mattermost not configured.
 		"""
-		if self.App.SendMattermostOrchestrator is None:
-			L.info(
-				"Mattermost send request rejected because Mattermost is not configured. Add [mattermost] url and token or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "Mattermost service is not configured."
-				},
-				status=400
-			)
-
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
-			await self.App.SendMattermostOrchestrator.send_to_mattermost(json_data)
-		except ASABIrisError as e:
-			status_code = self.map_error_code_to_status(e.ErrorCode)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_MATTERMOST, json_data)
 
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing Mattermost send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_mattermost", "tenant": tenant, "template": json_data.get("body", {}).get("template")},
-			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_MATTERMOST,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler({"type": "object"})
 	async def render(self, request, *, json_data):
 		"""
@@ -657,41 +703,24 @@ class WebHandler(object):
 		template = request.query.get("template", None)
 		template_data = await request.json()
 
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
-
+		tenant, token = self._resolve_tenant(template_data)
 
 		# Render a body
 		try:
 			html = await self.App.RenderReportOrchestrator.render(template, template_data)
 		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
+			return self.iris_error_response(request, e)
 		except Exception as e:
-			L.exception(
-				"Unexpected error while rendering a template; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "render", "tenant": tenant, "template": template, "format": fmt},
+			return self.general_error_response(
+				request,
+				e,
+				{
+					"type": "render",
+					"tenant": tenant,
+					"template": template,
+					"format": fmt
+				},
 			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
@@ -711,6 +740,7 @@ class WebHandler(object):
 		)
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(sms_schema)
 	async def send_sms(self, request, *, json_data):
 		"""
@@ -751,59 +781,33 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload, invalid phone number, or SMS not configured.
 		"""
-		if self.App.SendSMSOrchestrator is None:
-			L.info(
-				"SMS send request rejected because SMS is not configured. Add [sms] configuration or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "SMS service is not configured."
-				},
-				status=400
-			)
+		tenant, token = self._resolve_tenant(json_data)
 
-		tenant = json_data.get("tenant", None)
-		current_tenant = asab.contextvars.Tenant.get(None)
-		token = None
-
-		if tenant is not None and current_tenant is None:
-			token = asab.contextvars.Tenant.set(tenant)
-
-		# Render a body
 		try:
-			await self.App.SendSMSOrchestrator.send_sms(json_data)
-		except ASABIrisError as e:
-			# Map ErrorCode to HTTP status codes
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing SMS send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_sms", "tenant": tenant, "template": json_data.get("body", {}).get("template")},
-			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR",
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_SMS, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_SMS,
+						"tenant": tenant,
+						"template": json_data.get("body", {}).get("template")
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
 		finally:
 			if token is not None:
 				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
 
+	# TODO: check why everywhere there is @asab.web.tenant.allow_no_tenant except push (service says optional)
+	@asab.web.auth.require("asab:notification:send")
 	@asab.web.rest.json_schema_handler(push_schema)
 	async def send_push(self, request, *, json_data):
 		"""
@@ -846,73 +850,34 @@ class WebHandler(object):
 			'400':
 				description: Invalid payload or push service not configured.
 		"""
-		if self.App.SendPushOrchestrator is None:
-			L.info(
-				"Push send request rejected because push (ntfy) is not configured. Add [push] url or expect HTTP 400 responses.",
-			)
-			return aiohttp.web.json_response(
-				{
-					"result": "FAILED",
-					"error": "Push service is not configured."
-				},
-				status=400
-			)
+		tenant, token = self._resolve_tenant(json_data)
 
 		try:
-			await self.App.SendPushOrchestrator.send_push(json_data)
-		except ASABIrisError as e:
-			status_code = self.map_error_code_to_status(e.ErrorCode)
-			response = {
-				"result": "ERROR",
-				"error": e.Errori18nKey,
-				"error_dict": e.ErrorDict,
-				"tech_err": e.TechMessage
-			}
-			return aiohttp.web.json_response(response, status=status_code)
-		except Exception as e:
-			L.exception(
-				"Unexpected error while processing push send request; HTTP 400 returned to the client.",
-				struct_data={"endpoint": "send_push", "tenant": json_data.get("tenant"), "topic": json_data.get("topic"), "template": json_data.get("body", {}).get("template")},
-			)
-			response = {
-				"result": "FAILED",
-				"error": {
-					"message": str(e),
-					"error_code": "GENERAL_ERROR"
-				}
-			}
-			return aiohttp.web.json_response(response, status=400)
+			try:
+				await self.App.NotificationDispatchService.send_notification(
+					tenant, CHANNEL_PUSH, json_data
+				)
+			except ASABIrisError as e:
+				return self.iris_error_response(request, e)
+			except Exception as e:
+				return self.general_error_response(
+					request,
+					e,
+					{
+						"type": CHANNEL_PUSH,
+						"tenant": tenant,
+						"topic": json_data.get("topic"),
+						"template": json_data.get("body", {}).get("template"),
+					},
+				)
+			return asab.web.rest.json_response(request, {"result": "OK"})
+		finally:
+			if token is not None:
+				asab.contextvars.Tenant.reset(token)
 
-		return asab.web.rest.json_response(request, {"result": "OK"})
-
-	def map_error_code_to_status(self, error_code):
-		"""
-		Maps error codes to HTTP status codes.
-		"""
-		error_code_mapping = {
-			ErrorCode.INVALID_FORMAT: 400,
-			ErrorCode.JINJA2_ERROR: 400,
-			ErrorCode.RENDERING_ERROR: 400,
-			ErrorCode.TEMPLATE_NOT_FOUND: 404,
-			ErrorCode.TEMPLATE_IS_DISABLED: 403,
-			ErrorCode.SERVER_ERROR: 502,
-			ErrorCode.SLACK_API_ERROR: 401,
-			ErrorCode.SMTP_CONNECTION_ERROR: 502,
-			ErrorCode.SMTP_AUTHENTICATION_ERROR: 401,
-			ErrorCode.SMTP_RESPONSE_ERROR: 400,
-			ErrorCode.SMTP_SERVER_DISCONNECTED: 502,
-			ErrorCode.SMTP_GENERIC_ERROR: 400,
-			ErrorCode.SMTP_TIMEOUT: 504,
-			ErrorCode.INVALID_SERVICE_CONFIGURATION: 400,
-			ErrorCode.LIBRARY_NOT_READY: 503,
-			ErrorCode.SLACK_CHANNEL_NOT_FOUND: 404,
-			ErrorCode.INVALID_REQUEST: 400,
-			ErrorCode.AUTHENTICATION_FAILED: 401,
-		}
-
-		return error_code_mapping.get(error_code, 400)  # Default to 400 Bad Request
 
 	@asab.web.tenant.allow_no_tenant
+	@asab.web.auth.require("asab:notification:send")
 	async def authorize_ms365(self, request):
 		"""
 		Complete the Microsoft 365 delegated OAuth authorization flow.
@@ -966,7 +931,8 @@ class WebHandler(object):
 		m365_service = self.App.get_service("M365EmailOutputService")
 		if m365_service is None:
 			# Service not configured
-			return aiohttp.web.json_response(
+			return asab.web.rest.json_response(
+				request,
 				{
 					"result": "ERROR",
 					"message": "M365EmailOutputService is not configured.",
@@ -979,16 +945,7 @@ class WebHandler(object):
 			try:
 				auth_url = await m365_service.build_authorization_uri()
 			except ASABIrisError as e:
-				# Nicely propagate Iris errors
-				return aiohttp.web.json_response(
-					{
-						"result": "ERROR",
-						"error": e.Errori18nKey,
-						"error_dict": e.ErrorDict,
-						"tech_err": e.TechMessage,
-					},
-					status=400,
-				)
+				return self.iris_error_response(request, e)
 			# Redirect browser to Microsoft login page
 			return aiohttp.web.HTTPFound(auth_url)
 
@@ -999,15 +956,7 @@ class WebHandler(object):
 		try:
 			await m365_service.exchange_code_for_tokens(code, state)
 		except ASABIrisError as e:
-			return aiohttp.web.json_response(
-				{
-					"result": "ERROR",
-					"error": e.Errori18nKey,
-					"error_dict": e.ErrorDict,
-					"tech_err": e.TechMessage,
-				},
-				status=400,
-			)
+			return self.iris_error_response(request, e)
 		except Exception:
 			L.exception(
 				"Unexpected error during Microsoft 365 OAuth token exchange on /authorize_ms365; HTTP 500 returned to the client.",
@@ -1028,6 +977,40 @@ class WebHandler(object):
 			)
 		)
 
+
+	def iris_error_response(self, request, error):
+		L.error(
+			error.ErrorCode.get_i18n_name(),
+			struct_data=(error.ErrorDict or {}) | {"tech_message": error.TechMessage}
+		)
+		return asab.web.rest.json_response(
+			request,
+			{
+				"result": "ERROR",
+				"error": error.Errori18nKey,
+				"error_dict": error.ErrorDict,
+				"tech_err": error.TechMessage,
+			},
+			status=map_error_code_to_status(error.ErrorCode),
+		)
+
+
+	def general_error_response(self, request, exception, struct_data):
+		L.exception(
+			"Unexpected error while processing send request; HTTP 400 returned to the client.",
+			struct_data=struct_data,
+		)
+		return asab.web.rest.json_response(
+			request,
+			{
+				"result": "FAILED",
+				"error": {
+					"message": str(exception),
+					"error_code": "GENERAL_ERROR",
+				},
+			},
+			status=400,
+		)
 
 
 @aiohttp.payload_streamer.streamer

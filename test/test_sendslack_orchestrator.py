@@ -29,7 +29,7 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 		elif service_name == "SlackOutputService":
 			return AsyncMock()
 
-	def test_send_to_slack_valid_message(self):
+	def test_send_valid_message(self):
 		msg = {
 			'body': {
 				'template': '/Templates/Slack/valid_template.md',
@@ -37,17 +37,16 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 			},
 			'title': 'Test Message'
 		}
-		with patch.object(self.orchestrator, 'send_to_slack', new_callable=AsyncMock) as mock_send:
+		with patch.object(self.orchestrator, 'send', new_callable=AsyncMock) as mock_send:
 			self.loop.run_until_complete(mock_send(msg))
 			mock_send.assert_called_once()
 
-	def test_send_to_slack_invalid_message_format(self):
+	def test_send_invalid_message_format(self):
 		msg = {'invalid': 'message'}
-		result = self.loop.run_until_complete(self.orchestrator.send_to_slack(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(KeyError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
-	def test_send_to_slack_with_attachments(self):
+	def test_send_with_attachments(self):
 		msg = {
 			'body': {
 				'template': '/Templates/Slack/valid_template.md',
@@ -57,7 +56,7 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 				{'template': '/Templates/Slack/attachment1.md', 'params': {}}
 			]
 		}
-		with patch.object(self.orchestrator, 'send_to_slack', new_callable=AsyncMock) as mock_send:
+		with patch.object(self.orchestrator, 'send', new_callable=AsyncMock) as mock_send:
 			self.loop.run_until_complete(mock_send(msg))
 			mock_send.assert_called_once()
 
@@ -69,7 +68,7 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 			}
 		}
 		with self.assertRaises(ASABIrisError):
-			self.loop.run_until_complete(self.orchestrator.send_to_slack(msg))
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 	def test_get_file_name_with_filename(self):
 		# Test that get_file_name returns the correct filename if provided
@@ -100,7 +99,7 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 		content_type = self.orchestrator.get_content_type(file_extension)
 		self.assertEqual(content_type, 'application/octet-stream')
 
-	def test_send_to_slack_with_base64_attachment(self):
+	def test_send_with_base64_attachment(self):
 		# Test sending a message with an attachment that includes base64 content
 		msg = {
 			'body': {
@@ -115,31 +114,25 @@ class TestSendSlackOrchestrator(unittest.TestCase):
 				}
 			]
 		}
-		with patch.object(self.orchestrator, 'send_to_slack', new_callable=AsyncMock) as mock_send:
+		with patch.object(self.orchestrator, 'send', new_callable=AsyncMock) as mock_send:
 			self.loop.run_until_complete(mock_send(msg))
 			mock_send.assert_called_once()
 
 
-	def test_send_to_slack_with_invalid_schema(self):
-		# Test sending a message that doesn't conform to the expected schema
+	def test_send_with_invalid_schema(self):
 		msg = {
 			'body': 'This is a string, not a dict as expected'
 		}
-
-		result = self.loop.run_until_complete(self.orchestrator.send_to_slack(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(TypeError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 
-	def test_send_to_slack_without_body_key(self):
-		# Test sending a message without the required 'body' key
+	def test_send_without_body_key(self):
 		msg = {
 			'title': 'Test Message'
 		}
-
-		result = self.loop.run_until_complete(self.orchestrator.send_to_slack(msg))
-		# Assuming the method returns None for invalid format, we assert that.
-		self.assertIsNone(result)
+		with self.assertRaises(KeyError):
+			self.loop.run_until_complete(self.orchestrator.send(msg))
 
 
 if __name__ == '__main__':
