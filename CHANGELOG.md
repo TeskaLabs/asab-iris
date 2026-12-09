@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## UNRELEASED
+
+### Enhancements
+- Support For Unified JSONs, new endpoint `/send` (#152)
+---
 
 ## v26.xx
 - Accept Microsoft Teams Workflows 202 Accepted responses as successful sends.
