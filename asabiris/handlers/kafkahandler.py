@@ -176,6 +176,7 @@ class KafkaHandler(asab.Service):
 					await self.NotificationDispatchService.send_notification(
 						tenant, msg_type, built
 					)
+				# TODO: This part will be gone when retry logic is introduced.
 				except ASABIrisError as e:
 					# Provider/destination broken; no point in sending error notification
 					if e.ErrorCode in LOG_ONLY_ERROR_CODES:

@@ -75,6 +75,7 @@ class NotificationDispatchService(asab.Service):
 		await orchestrator.send(msg)
 
 
+	# TODO: Remove this logic when retry is introduced.
 	async def send_error_notification(self, exception, service_type, msg=None):
 		"""
 		No hardcoded bodies. Use orchestrators + Jinja templates from [error_templates].
