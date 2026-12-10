@@ -4,7 +4,7 @@ import logging
 import asab
 import markdown
 
-from ...formater_abc import FormatterABC
+from ..formater_abc import FormatterABC
 
 #
 

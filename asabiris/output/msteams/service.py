@@ -6,7 +6,7 @@ import aiohttp
 import asab
 
 from ...errors import ASABIrisError, ErrorCode
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 from ...audit import AuditLogger
 
 L = logging.getLogger(__name__)

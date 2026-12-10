@@ -11,7 +11,7 @@ import msal
 
 from ...errors import ASABIrisError, ErrorCode
 from ...audit import AuditLogger
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 
 L = logging.getLogger(__name__)
 

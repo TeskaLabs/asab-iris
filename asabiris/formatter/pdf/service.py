@@ -3,7 +3,7 @@ import tempfile
 import asab
 import xhtml2pdf.pisa
 
-from asabiris.formater_abc import FormatterABC
+from ..formater_abc import FormatterABC
 
 
 #

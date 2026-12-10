@@ -4,7 +4,7 @@ import asab.abc.singleton
 import asab
 import asab.proactor
 
-from asabiris.output_abc import OutputABC
+from ..asabiris.output.output_abc import OutputABC
 
 
 class TestCase(unittest.TestCase):

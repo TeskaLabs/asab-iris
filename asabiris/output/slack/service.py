@@ -11,7 +11,7 @@ except ModuleNotFoundError:
 	slack_sdk = None
 
 from ...errors import ASABIrisError, ErrorCode
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 from ...audit import AuditLogger
 
 if slack_sdk is not None:
