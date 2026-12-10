@@ -1,5 +1,4 @@
 import logging
-import configparser
 import urllib.parse
 
 import aiohttp
@@ -7,25 +6,10 @@ import asab
 
 from ...errors import ASABIrisError, ErrorCode
 from ..output_abc import OutputABC
+from ...utils import check_config
 from ...audit import AuditLogger
 
 L = logging.getLogger(__name__)
-
-
-def check_config(config, section, parameter):
-    try:
-        value = config.get(section, parameter)
-        return value
-    except configparser.NoOptionError as e:
-        L.warning(
-            "Required configuration option is missing; set it in the service configuration section.",
-            struct_data={
-                "config_section": section,
-                "config_option": parameter,
-                "error_type": e.__class__.__name__,
-            },
-        )
-        return None
 
 
 class MSTeamsOutputService(asab.Service, OutputABC):
@@ -34,7 +18,7 @@ class MSTeamsOutputService(asab.Service, OutputABC):
         super().__init__(app, service_name)
 
         # Load global configuration as defaults
-        self.TeamsWebhookUrl = check_config(asab.Config, "msteams", "webhook_url")
+        self.TeamsWebhookUrl = check_config(asab.Config, "msteams", "webhook_url", logger=L)
 
         # If required MS Teams configuration is missing, disable MS Teams service
         if not self.TeamsWebhookUrl:

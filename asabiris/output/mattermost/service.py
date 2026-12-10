@@ -1,30 +1,15 @@
 import json
 import logging
-import configparser
 
 import aiohttp
 import asab
 
 from ...errors import ASABIrisError, ErrorCode
 from ..output_abc import OutputABC
+from ...utils import check_config
 from ...audit import AuditLogger
 
 L = logging.getLogger(__name__)
-
-
-def check_config(config, section, parameter):
-	try:
-		return config.get(section, parameter)
-	except (configparser.NoOptionError, configparser.NoSectionError) as e:
-		L.warning(
-			"Required configuration option is missing; set it in the service configuration section.",
-			struct_data={
-				"config_section": section,
-				"config_option": parameter,
-				"error_type": e.__class__.__name__,
-			},
-		)
-		return None
 
 
 class MattermostOutputService(asab.Service, OutputABC):
@@ -51,10 +36,10 @@ class MattermostOutputService(asab.Service, OutputABC):
 		"""
 		super().__init__(app, service_name)
 
-		self.Url = check_config(asab.Config, "mattermost", "url")
-		self.Token = check_config(asab.Config, "mattermost", "token")
-		self.BotUsername = check_config(asab.Config, "mattermost", "bot_username")
-		self.SecurityChannelId = check_config(asab.Config, "mattermost", "security_channel_id")
+		self.Url = check_config(asab.Config, "mattermost", "url", logger=L)
+		self.Token = check_config(asab.Config, "mattermost", "token", logger=L)
+		self.BotUsername = asab.Config.get("mattermost", "bot_username", fallback=None)
+		self.SecurityChannelId = asab.Config.get("mattermost", "security_channel_id", fallback=None)
 		self.Timeout = int(asab.Config.get("mattermost", "timeout", fallback="10") or "10")
 		self.ConfigService = app.get_service("TenantConfigExtractionService")
 

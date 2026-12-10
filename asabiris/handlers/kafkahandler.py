@@ -1,5 +1,4 @@
 import asyncio
-import configparser
 import json
 import logging
 
@@ -11,13 +10,14 @@ import asab.contextvars
 
 
 from ..errors import ASABIrisError, LOG_ONLY_ERROR_CODES
+from ..utils import check_config
+
 
 #
 
 L = logging.getLogger(__name__)
 
 #
-
 
 
 class KafkaHandler(asab.Service):
@@ -32,9 +32,9 @@ class KafkaHandler(asab.Service):
 		self.NotificationDispatchService = app.NotificationDispatchService
 
 		try:
-			topic = check_config(asab.Config, "kafka", "topic")
-			group_id = check_config(asab.Config, "kafka", "group_id")
-			bootstrap_servers = check_config(asab.Config, "kafka", "bootstrap_servers")
+			topic = check_config(asab.Config, "kafka", "topic", log_level=logging.ERROR, logger=L)
+			group_id = check_config(asab.Config, "kafka", "group_id", log_level=logging.ERROR, logger=L)
+			bootstrap_servers = check_config(asab.Config, "kafka", "bootstrap_servers", log_level=logging.ERROR, logger=L)
 
 			if not topic or not group_id or not bootstrap_servers:
 				L.warning(
@@ -223,13 +223,3 @@ class KafkaHandler(asab.Service):
 					)
 
 
-def check_config(config, section, parameter):
-	try:
-		value = config.get(section, parameter)
-		return value
-	except (configparser.NoOptionError, configparser.NoSectionError) as e:
-		L.error(
-			"Required Kafka configuration option is missing; Kafka consumer will not start. Add the missing option to [kafka] or remove the [kafka] section to disable Kafka.",
-			struct_data={"config_section": section, "config_option": parameter, "error_type": e.__class__.__name__},
-		)
-		return None
