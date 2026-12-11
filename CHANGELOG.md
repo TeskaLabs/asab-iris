@@ -4,6 +4,9 @@
 
 ### Enhancements
 - Support For Unified JSONs, new endpoint `/send` (#152)
+
+### Breaking Changes
+- Added auth at endpoins (#152)
 ---
 
 ## v26.xx
