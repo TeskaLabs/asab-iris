@@ -11,7 +11,7 @@ import asyncio
 import aiosmtplib
 import aiosmtplib.protocol as smtp_protocol
 
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 from ...errors import ASABIrisError, ErrorCode
 from ...audit import AuditLogger
 

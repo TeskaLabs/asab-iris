@@ -10,7 +10,7 @@ import asab
 import aiohttp
 import pytz
 
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 from ...errors import ASABIrisError, ErrorCode
 from ...audit import AuditLogger
 

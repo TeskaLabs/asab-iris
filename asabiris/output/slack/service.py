@@ -1,6 +1,5 @@
 import time
 import logging
-import configparser
 
 import asab
 
@@ -11,7 +10,8 @@ except ModuleNotFoundError:
 	slack_sdk = None
 
 from ...errors import ASABIrisError, ErrorCode
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
+from ...utils import check_config
 from ...audit import AuditLogger
 
 if slack_sdk is not None:
@@ -23,22 +23,6 @@ else:
 L = logging.getLogger(__name__)
 
 
-def check_config(config, section, parameter):
-	try:
-		value = config.get(section, parameter)
-		return value
-	except configparser.NoOptionError as e:
-		L.warning(
-			"Required configuration option is missing; set it in the service configuration section.",
-			struct_data={
-				"config_section": section,
-				"config_option": parameter,
-				"error_type": e.__class__.__name__,
-			},
-		)
-		return None
-
-
 class SlackOutputService(asab.Service, OutputABC):
 
 	def __init__(self, app, service_name="SlackOutputService"):
@@ -46,8 +30,8 @@ class SlackOutputService(asab.Service, OutputABC):
 		self.ConfigService = app.get_service("TenantConfigExtractionService")
 
 		# Load global configuration as defaults
-		self.ConfigToken = check_config(asab.Config, "slack", "token")
-		self.ConfigChannel = check_config(asab.Config, "slack", "channel")
+		self.ConfigToken = check_config(asab.Config, "slack", "token", logger=L)
+		self.ConfigChannel = check_config(asab.Config, "slack", "channel", logger=L)
 
 		self.Cache = {}
 

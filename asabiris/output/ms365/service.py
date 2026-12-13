@@ -1,5 +1,4 @@
 import logging
-import configparser
 import time
 import base64
 import json
@@ -11,28 +10,9 @@ import msal
 
 from ...errors import ASABIrisError, ErrorCode
 from ...audit import AuditLogger
-from ...output_abc import OutputABC
+from ..output_abc import OutputABC
 
 L = logging.getLogger(__name__)
-
-
-def check_config(config, section, parameter):
-	"""
-	Helper to fetch configuration with warning on missing.
-	Kept for consistency even if not used now.
-	"""
-	try:
-		return config.get(section, parameter)
-	except (configparser.NoSectionError, configparser.NoOptionError) as e:
-		L.warning(
-			"Required configuration option is missing; set it in the service configuration section.",
-			struct_data={
-				"config_section": section,
-				"config_option": parameter,
-				"error_type": e.__class__.__name__,
-			},
-		)
-		return None
 
 
 class M365EmailOutputService(asab.Service, OutputABC):
