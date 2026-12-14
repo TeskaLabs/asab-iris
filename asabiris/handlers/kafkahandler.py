@@ -24,37 +24,28 @@ class KafkaHandler(asab.Service):
 
 	def __init__(self, app, service_name="KafkaHandler"):
 		super().__init__(app, service_name)
+		self.NotificationDispatchService = app.NotificationDispatchService
 		self.Task = None
 		self.Consumer = None  # Ensure Consumer is always initialized
-		self.KafkaTopic = None
-		self.KafkaGroupId = None
-		self.KafkaBootstrapServers = None
-		self.NotificationDispatchService = app.NotificationDispatchService
 
 		try:
-			topic = check_config(asab.Config, "kafka", "topic")
-			group_id = check_config(asab.Config, "kafka", "group_id")
-			bootstrap_servers = check_config(asab.Config, "kafka", "bootstrap_servers")
+			self.KafkaTopic = check_config(asab.Config, "kafka", "topic")
+			self.KafkaGroupId = check_config(asab.Config, "kafka", "group_id")
+			self.KafkaBootstrapServers = check_config(asab.Config, "kafka", "bootstrap_servers")
 
-			if not topic or not group_id or not bootstrap_servers:
+			if not self.KafkaTopic or not self.KafkaGroupId or not self.KafkaBootstrapServers:
 				L.warning(
 					"Kafka consumer is not starting because [kafka] is incomplete. Configure topic, group_id, and bootstrap_servers, or remove [kafka] to disable alert consumption.",
-					struct_data={"topic": topic, "group_id": group_id, "bootstrap_servers": bootstrap_servers},
+					struct_data={
+						"topic": self.KafkaTopic,
+						"group_id": self.KafkaGroupId,
+						"bootstrap_servers": self.KafkaBootstrapServers
+					},
 				)
 				return
 
-			self.KafkaTopic = topic
-			self.KafkaGroupId = group_id
-			self.KafkaBootstrapServers = bootstrap_servers.split(",")
-
-			self.Consumer = AIOKafkaConsumer(
-				topic,
-				group_id=group_id,
-				bootstrap_servers=self.KafkaBootstrapServers,
-				loop=self.App.Loop,
-				retry_backoff_ms=10000,
-				auto_offset_reset="earliest",
-			)
+			self.KafkaBootstrapServers = self.KafkaBootstrapServers.split(",")
+			self.create_consumer()
 
 		except Exception as e:
 			L.error(
@@ -62,7 +53,28 @@ class KafkaHandler(asab.Service):
 				struct_data={"error_type": e.__class__.__name__},
 				exc_info=True,
 			)
-			self.Consumer = None
+
+
+	def create_consumer(self):
+		"""
+		Create (or recreate) the Kafka consumer.
+
+		At this point the consumer knows nothing about Kafka availability yet:
+		- does not open sockets
+		- does not resolve brokers
+		- does not fetch metadata
+		"""
+		# First run of the consumer group: starts from the earliest offset
+		# Subsequent runs: resumes from last committed offsets (ignores auto offset reset)
+		self.Consumer = AIOKafkaConsumer(
+			self.KafkaTopic,
+			group_id=self.KafkaGroupId,
+			bootstrap_servers=self.KafkaBootstrapServers,
+			loop=self.App.Loop,
+			retry_backoff_ms=10000,
+			auto_offset_reset="earliest",
+		)
+		return self.Consumer
 
 
 	async def initialize(self, app):
@@ -72,43 +84,16 @@ class KafkaHandler(asab.Service):
 			)
 			return
 
-		max_retries = 5
-		initial_delay = 5  # Initial delay in seconds
-		max_delay = 300  # Maximum delay in seconds (5 minutes)
-		delay = initial_delay
-
-		for attempt in range(max_retries):
-			try:
-				await self.Consumer.start()
-				break
-			except aiokafka.errors.KafkaConnectionError as e:
-				L.warning(
-					"Kafka broker connection failed; retrying consumer startup.",
-					struct_data={
-						"attempt": attempt + 1,
-						"max_attempts": max_retries,
-						"retry_delay_seconds": delay,
-						"bootstrap_servers": self.KafkaBootstrapServers,
-						"topic": self.KafkaTopic,
-						"group_id": self.KafkaGroupId,
-						"error_type": e.__class__.__name__,
-					},
-				)
-				await asyncio.sleep(delay)
-				delay = min(delay * 2, max_delay)
-		else:
-			L.error(
-				"Kafka consumer could not connect after all retry attempts; alert notifications from Kafka will not be processed. Verify bootstrap_servers, network access, and broker health.",
-				struct_data={"max_attempts": max_retries, "bootstrap_servers": self.KafkaBootstrapServers, "topic": self.KafkaTopic, "group_id": self.KafkaGroupId},
-			)
-			return
-
-		self.Task = asyncio.ensure_future(self.consume(), loop=self.App.Loop)
+		await self.start_kafka_consumer()
+		await self.start_consuming_notifications()
 
 
 	async def finalize(self, app):
 		if self.Consumer is not None:
-			await self.Consumer.stop()
+			try:
+				await self.Consumer.stop()
+			except Exception:
+				pass
 		if self.Task and self.Task.done():
 			exception = self.Task.exception()
 			if exception is not None:
@@ -116,6 +101,99 @@ class KafkaHandler(asab.Service):
 					"Kafka alert notification consumer task ended with an unhandled exception; new Kafka messages may not be processed until the service is restarted.",
 					struct_data={"error_type": type(exception).__name__},
 				)
+
+
+	async def start_kafka_consumer(self, delay=0, attempt=1):
+		"""
+		Start the Kafka consumer, recreating it after a failed or timed-out start.
+		"""
+		timeout = 20
+		next_delay = 60
+
+		await asyncio.sleep(delay)
+
+		while True:
+			start_task = asyncio.create_task(self.Consumer.start())
+
+			try:
+				# aiokafka may already have created some internal states >>
+				# metadata fetcher + heartbeat + group coordinator + fetcher
+				# Partially initialized client => "Did you call start twice?" on next retry
+				# Recreate kafka client after cleanup
+				# Timeout without implicitly cancelling kafka_client.start() => shield()
+				# Timeout the wait, not the operation
+				await asyncio.wait_for(asyncio.shield(start_task), timeout=timeout)
+
+				L.log(
+					asab.LOG_NOTICE, "Kafka consumer started.",
+					struct_data={
+						"attempt": attempt,
+						"bootstrap_servers": self.KafkaBootstrapServers,
+						"topic": self.KafkaTopic,
+						"group_id": self.KafkaGroupId,
+					},
+				)
+				return
+
+			except (asyncio.TimeoutError, aiokafka.errors.KafkaConnectionError, OSError) as e:
+				L.error(
+					"Kafka consumer start failed; will retry in {}.".format(next_delay),
+					struct_data={
+						"attempt": attempt,
+						"error_type": e.__class__.__name__,
+						"reason": str(e),
+						"bootstrap_servers": self.KafkaBootstrapServers,
+						"topic": self.KafkaTopic,
+						"group_id": self.KafkaGroupId,
+					},
+				)
+
+			except Exception as e:
+				L.error(
+					"Kafka consumer start failed (unexpected); will retry in {}.".format(next_delay),
+					struct_data={
+						"attempt": attempt,
+						"error_type": e.__class__.__name__,
+						"reason": str(e),
+						"bootstrap_servers": self.KafkaBootstrapServers,
+						"topic": self.KafkaTopic,
+						"group_id": self.KafkaGroupId,
+					},
+				)
+
+			# CLEANUP PHASE
+			# Timeout means cancellation, not a clean failure => cleanup is needed
+			# Make sure retry won't run while the previous start is still dying
+
+			if not start_task.done():
+				start_task.cancel()
+
+			# Finish the start() coroutine cleanly; task.cancel() does not stop
+			# it immediately. Swallow failures already on the task.
+			try:
+				await start_task
+			except (asyncio.CancelledError, Exception):
+				pass
+
+			# stop() closes partially started background tasks
+			# but does not make the instance restartable
+			try:
+				await self.Consumer.stop()
+			except Exception:
+				# client never fully started / already closed >> safe to ignore
+				pass
+
+			self.create_consumer()
+			attempt += 1
+			await asyncio.sleep(next_delay)
+
+
+	async def start_consuming_notifications(self):
+		"""
+		Start listening to Kafka topic
+		"""
+		if self.Task is None:
+			self.Task = asyncio.ensure_future(self.consume(), loop=self.App.Loop)
 
 
 	async def consume(self):
