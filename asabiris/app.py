@@ -1,5 +1,7 @@
 import logging
 import configparser
+import os
+
 import asab.api
 import asab
 import asab.web.rest
@@ -78,6 +80,10 @@ class ASABIRISApplication(asab.Application):
 
 	def __init__(self, args=None):
 		super().__init__(args=args)
+
+		self.INSTANCE_ID = os.getenv("INSTANCE_ID", "asab-iris-1")
+		self.SERVICE_ID = os.getenv("SERVICE_ID", "asab-iris")
+
 		self.add_module(asab.proactor.Module)
 		self.add_module(asab.web.Module)
 		self.add_module(asab.zookeeper.Module)
@@ -238,11 +244,18 @@ class ASABIRISApplication(asab.Application):
 		# WebContainer has authorization middleware installed already
 		self.AuthService = asab.web.auth.AuthService(self)
 
-
-		# Apache Kafka API is conditional
+		# Apache Kafka consumption is conditional
 		if "kafka" in asab.Config.sections():
 			from .handlers.kafkahandler import KafkaHandler
 			self.KafkaHandler = KafkaHandler(self)
+		else:
+			L.warning(
+				"No [kafka] section configured; running this instance without Kafka alert consumption (API only).",
+				struct_data={
+					"service_id": self.SERVICE_ID,
+					"instance_id": self.INSTANCE_ID,
+				},
+			)
 
 		self.DiscoveryService = self.get_service("asab.DiscoveryService")
 
