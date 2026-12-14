@@ -2,6 +2,8 @@ import asyncio
 import configparser
 import json
 import logging
+import sys
+import time
 
 from aiokafka import AIOKafkaConsumer
 import aiokafka.errors
@@ -25,34 +27,12 @@ class KafkaHandler(asab.Service):
 	def __init__(self, app, service_name="KafkaHandler"):
 		super().__init__(app, service_name)
 		self.NotificationDispatchService = app.NotificationDispatchService
+
+		self.KafkaTopic = check_config(asab.Config, "kafka", "topic")
+		self.KafkaGroupId = check_config(asab.Config, "kafka", "group_id")
+		self.KafkaBootstrapServers = check_config(asab.Config, "kafka", "bootstrap_servers").split(",")
+		self.create_consumer()
 		self.Task = None
-		self.Consumer = None  # Ensure Consumer is always initialized
-
-		try:
-			self.KafkaTopic = check_config(asab.Config, "kafka", "topic")
-			self.KafkaGroupId = check_config(asab.Config, "kafka", "group_id")
-			self.KafkaBootstrapServers = check_config(asab.Config, "kafka", "bootstrap_servers")
-
-			if not self.KafkaTopic or not self.KafkaGroupId or not self.KafkaBootstrapServers:
-				L.warning(
-					"Kafka consumer is not starting because [kafka] is incomplete. Configure topic, group_id, and bootstrap_servers, or remove [kafka] to disable alert consumption.",
-					struct_data={
-						"topic": self.KafkaTopic,
-						"group_id": self.KafkaGroupId,
-						"bootstrap_servers": self.KafkaBootstrapServers
-					},
-				)
-				return
-
-			self.KafkaBootstrapServers = self.KafkaBootstrapServers.split(",")
-			self.create_consumer()
-
-		except Exception as e:
-			L.error(
-				"Kafka consumer failed to initialize; alert notifications from Kafka will not be processed. Check [kafka] settings and broker connectivity.",
-				struct_data={"error_type": e.__class__.__name__},
-				exc_info=True,
-			)
 
 
 	def create_consumer(self):
@@ -78,22 +58,15 @@ class KafkaHandler(asab.Service):
 
 
 	async def initialize(self, app):
-		if self.Consumer is None:
-			L.warning(
-				"Kafka consumer was not created during startup; skipping Kafka connection. Review earlier ERROR/WARNING logs for the root cause.",
-			)
-			return
-
 		await self.start_kafka_consumer()
 		await self.start_consuming_notifications()
 
 
 	async def finalize(self, app):
-		if self.Consumer is not None:
-			try:
-				await self.Consumer.stop()
-			except Exception:
-				pass
+		try:
+			await self.Consumer.stop()
+		except Exception:
+			pass
 		if self.Task and self.Task.done():
 			exception = self.Task.exception()
 			if exception is not None:
@@ -105,7 +78,8 @@ class KafkaHandler(asab.Service):
 
 	async def start_kafka_consumer(self, delay=0, attempt=1):
 		"""
-		Start the Kafka consumer, recreating it after a failed or timed-out start.
+		Start the Kafka consumer
+		Recreat after a failed or timed-out start
 		"""
 		timeout = 20
 		next_delay = 60
@@ -190,15 +164,13 @@ class KafkaHandler(asab.Service):
 
 	async def start_consuming_notifications(self):
 		"""
-		Start listening to Kafka topic
+		Start processing from Kafka topic
 		"""
 		if self.Task is None:
 			self.Task = asyncio.ensure_future(self.consume(), loop=self.App.Loop)
 
 
 	async def consume(self):
-		if self.Consumer is None:
-			return
 		async for msg in self.Consumer:
 			try:
 				msg = msg.value.decode("utf-8")
@@ -302,12 +274,36 @@ class KafkaHandler(asab.Service):
 
 
 def check_config(config, section, parameter):
+	"""
+	Application object checks for [kafka] config
+	At this stage Kafka consumption is required
+	Incomplete config must not leave the service running API-only
+	"""
 	try:
 		value = config.get(section, parameter)
-		return value
-	except (configparser.NoOptionError, configparser.NoSectionError) as e:
-		L.error(
-			"Required Kafka configuration option is missing; Kafka consumer will not start. Add the missing option to [kafka] or remove the [kafka] section to disable Kafka.",
-			struct_data={"config_section": section, "config_option": parameter, "error_type": e.__class__.__name__},
+
+	except configparser.NoSectionError:
+		L.critical(
+			"Missing configuration section. Exiting.",
+			struct_data={"section": section},
 		)
-		return None
+		time.sleep(10)  # docker infinite rebuild policy; blocks app for 10 sec
+		sys.exit(1)
+
+	except configparser.NoOptionError:
+		L.critical(
+			"Missing configuration parameter. Exiting.",
+			struct_data={"section": section, "parameter": parameter},
+		)
+		time.sleep(10)  # docker infinite rebuild policy; blocks app for 10 sec
+		sys.exit(1)
+
+	if not value or not str(value).strip():
+		L.critical(
+			"Empty configuration parameter. Exiting.",
+			struct_data={"section": section, "parameter": parameter},
+		)
+		time.sleep(10)  # docker infinite rebuild policy; blocks app for 10 sec
+		sys.exit(1)
+
+	return value
