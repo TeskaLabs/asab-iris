@@ -35,6 +35,25 @@ class KafkaHandler(asab.Service):
 		self.Task = None
 
 
+	async def initialize(self, app):
+		await self.start_consumer()
+		await self.start_consuming_notifications()
+
+
+	async def finalize(self, app):
+		try:
+			await self.Consumer.stop()
+		except Exception:
+			pass
+		if self.Task and self.Task.done():
+			exception = self.Task.exception()
+			if exception is not None:
+				L.warning(
+					"Kafka alert notification consumer task ended with an unhandled exception; new Kafka messages may not be processed until the service is restarted.",
+					struct_data={"error_type": type(exception).__name__},
+				)
+
+
 	def create_consumer(self):
 		"""
 		Create (or recreate) the Kafka consumer.
@@ -57,26 +76,7 @@ class KafkaHandler(asab.Service):
 		return self.Consumer
 
 
-	async def initialize(self, app):
-		await self.start_kafka_consumer()
-		await self.start_consuming_notifications()
-
-
-	async def finalize(self, app):
-		try:
-			await self.Consumer.stop()
-		except Exception:
-			pass
-		if self.Task and self.Task.done():
-			exception = self.Task.exception()
-			if exception is not None:
-				L.warning(
-					"Kafka alert notification consumer task ended with an unhandled exception; new Kafka messages may not be processed until the service is restarted.",
-					struct_data={"error_type": type(exception).__name__},
-				)
-
-
-	async def start_kafka_consumer(self, delay=0, attempt=1):
+	async def start_consumer(self, delay=0, attempt=1):
 		"""
 		Start the Kafka consumer
 		Recreat after a failed or timed-out start
